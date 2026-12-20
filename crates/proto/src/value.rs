@@ -38,19 +38,23 @@ impl std::fmt::Display for Value {
 
 pub fn encode(format: Format, v: &Value) -> Vec<u8> {
     match (format, v) {
-        (Format::Str(n), Value::Str(s)) => {
-            let mut b = s.as_bytes().to_vec();
-            b.resize(n, 0);
-            b
-        }
-        (Format::Str(n), Value::Int(i)) => {
-            let mut b = i.to_string().into_bytes();
-            b.resize(n, 0);
-            b
-        }
+        (Format::Str(n), Value::Str(s)) => encode_text(s, n),
+        (Format::Str(n), Value::Int(i)) => encode_text(&i.to_string(), n),
         (f, Value::Int(i)) => encode_int(f, *i),
         (f, Value::Str(s)) => encode_int(f, s.trim().parse().unwrap_or(0)),
     }
+}
+
+/// Characters the unit accepts in names and passwords (protocol.md 5.1).
+pub fn is_allowed_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " #$%&*\"+!?/-_.,^@<>=;:{}[]|()".contains(c)
+}
+
+/// Text fields: keep allowed ASCII, pad with spaces, truncate. No NUL.
+pub fn encode_text(s: &str, n: usize) -> Vec<u8> {
+    let mut b: Vec<u8> = s.chars().filter(|c| is_allowed_char(*c)).map(|c| c as u8).take(n).collect();
+    b.resize(n, b' ');
+    b
 }
 
 fn encode_int(format: Format, i: i64) -> Vec<u8> {
@@ -80,7 +84,7 @@ pub fn decode(format: Format, b: &[u8]) -> Result<Value, Error> {
         Format::U32 => Value::Int(i64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))),
         Format::Str(_) => {
             let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-            Value::Str(String::from_utf8_lossy(&b[..end]).into_owned())
+            Value::Str(String::from_utf8_lossy(&b[..end]).trim_end().to_string())
         }
     })
 }
@@ -118,6 +122,7 @@ mod tests {
     fn names_are_nul_padded() {
         let b = encode(MemberId::SHORT_NAME.format(), &Value::Str("Sub".into()));
         assert_eq!(b.len(), 16);
+        assert_eq!(&b[3..], &[b' '; 13]);
         assert_eq!(decode(MemberId::SHORT_NAME.format(), &b).unwrap(), Value::Str("Sub".into()));
     }
 }

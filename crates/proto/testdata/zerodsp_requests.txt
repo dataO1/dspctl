@@ -1,0 +1,205 @@
+# Real ALLControl -> ADMARK AD42/AD442 (ALLDSP skin 1.10.51) request frames.
+# Extracted from github.com/Vyjill/zerodsp research/reports (MIT-0).
+# Labels are the capturing operator's intent, copied verbatim.
+# admark_decimal_20260919_140114.report.txt: [OK] IN1   -11 dB readback=-11 polls=216 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 08 b5
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -11 dB readback=-11 polls=85 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 1c a1
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -11.2 dB readback=-11.2 polls=97 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 b7 fd 00 ff 48 e1
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -11.5 dB readback=-11.5 polls=87 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 95 fd 00 ff c5 4e
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -12 dB readback=-12 polls=86 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 47 fd 00 ff 51 08
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -10.5 dB readback=-10.5 polls=82 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 f1 fd 00 ff cb 24
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -10.1 dB readback=-10.1 polls=84 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 19 fd 00 ff 31 31
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -10 dB readback=-10 polls=73 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff 9c 8a
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -11 dB readback=-11 polls=90 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 27 9a
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -48 dB readback=-48 polls=108 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 8e 57 fd 00 ff a6 f9
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -47.9 dB readback=-47.9 polls=101 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 8e 5d fd 00 ff 49 1c
+# admark_decimal_20260919_140516.report.txt: [OK] IN1 -47.5 dB readback=-47.5 polls=122 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 8e 65 fd 00 ff e3 8e
+# admark_decimal_20260919_140516.report.txt: [OK] IN1     0 dB readback=0 polls=71 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 63 17 fd 00 ff 45 b7
+# admark_decimal_20260919_140516.report.txt: [OK] IN1  11.9 dB readback=11.9 polls=87 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 67 b1 fd 00 ff 10 40
+# admark_decimal_20260919_140516.report.txt: [OK] IN1    12 dB readback=12 polls=78 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 67 a7 fd 00 ff 71 37
+# admark_decimal_20260919_140516.report.txt: [OK] IN1   -10 dB readback=-10 polls=77 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff f5 e3
+# admark_decimal_20260919_140516.report.txt: [OK] IN2   -11 dB readback=-11 polls=79 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 98 a3 fd 00 ff fb 47
+# admark_decimal_20260919_140516.report.txt: [OK] IN2 -11.1 dB readback=-11.1 polls=68 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 98 bd fd 00 ff 61 c3
+# admark_decimal_20260919_140516.report.txt: [OK] IN2 -11.5 dB readback=-11.5 polls=82 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 98 95 fd 00 ff d6 5c
+# admark_decimal_20260919_140516.report.txt: [OK] IN2   -10 dB readback=-10 polls=74 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 9f 0f fd 00 ff 41 56
+# admark_decimal_20260919_140516.report.txt: [OK] IN2   -48 dB readback=-48 polls=86 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 8e 57 fd 00 ff ac f2
+# admark_decimal_20260919_140516.report.txt: [OK] IN2    12 dB readback=12 polls=90 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 67 a7 fd 00 ff 16 51
+# admark_decimal_20260919_140516.report.txt: [OK] IN2   -10 dB readback=-10 polls=77 ED=1 other=0
+00 0c 44 4a ed 25 62 d7 7a 2a 9f 0f fd 00 ff 96 81
+# admark_delay_20260919_143128.report.txt: None
+00 27 44 4a ea 2a 6f f4 7b 2a 09 14 b5 83 c6 96 64 58 4e 2c 31 54 1e 2b 11 e9 d4 b6 4f 87 03 2a 14 54 fc 0f ea 2d 08 fd 00 ff 1b e2
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b1 6c fd 00 ff 38 1d
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b5 54 fd 00 ff b3 aa
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 a1 0c fd 00 ff 08 5d
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 95 94 fd 00 ff 57 ae
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 a1 0c fd 00 ff c5 90
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b5 54 fd 00 ff 10 09
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b1 6c fd 00 ff 6b 4e
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b2 84 fd 00 ff c7 09
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b3 70 fd 00 ff 32 09
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b7 58 fd 00 ff 8b 9c
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b9 3c fd 00 ff de a3
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7b 2a 63 17 b2 84 fd 00 ff 46 88
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7a 2a 63 17 b1 6c fd 00 ff 69 4d
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7a 2a 63 17 b5 54 fd 00 ff b7 af
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7a 2a 63 17 a1 0c fd 00 ff 11 45
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7a 2a 63 17 b1 6c fd 00 ff 59 7d
+# admark_delay_20260919_143128.report.txt: None
+00 0e 44 4a ed 27 60 df 7a 2a 63 17 b2 84 fd 00 ff b2 7d
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.1.peq.2.frequency -> 1200; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 27 44 4a ea 2a 6f f4 7b 2a 09 14 b5 83 c6 96 64 58 4e 2c 31 54 1e 2b 11 e9 d4 b6 4f 87 03 2a 14 54 fc 0f ea 2d 08 fd 00 ff d9 20
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.1.peq.2.frequency -> 1200; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 0c 44 4a ed 25 67 d6 fb 2b 67 a7 fd 00 ff 12 d1
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.1.peq.2.frequency -> 1000; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fb 2b 60 ff fd 00 ff c3 5f
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.1.peq.2.type -> 'Notch'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2b e2 fd 00 ff 37 dc
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.1.peq.2.type -> 'Bell'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2b e3 fd 00 ff 97 7d
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.2.peq.1.frequency -> 1200; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fa 2a 67 a7 fd 00 ff 4c 8f
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.2.peq.1.frequency -> 1000; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fa 2a 60 ff fd 00 ff b3 2f
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.2.peq.1.type -> 'Notch'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fa 2a e2 fd 00 ff 47 ac
+# admark_eq_addressing_20260919_155907_558586.report.txt: outputs.2.peq.1.type -> 'Bell'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fa 2a e3 fd 00 ff 84 6e
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.frequency -> 1200; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fb 2a 67 a7 fd 00 ff 1e dc
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.frequency -> 1000; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fb 2a 60 ff fd 00 ff 9a 07
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.gain -> 1; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d7 fb 2a 63 73 fd 00 ff 0a 19
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.gain -> 0; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 13 44 4a ed 2a 67 cf fb 2a 63 13 ba 81 c8 16 64 32 4d fd 00 ff 60 e5
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.q_or_bandwidth -> 1.4; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d5 fb 2a 63 19 fd 00 ff ca b1
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.q_or_bandwidth -> 1.0; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d5 fb 2a 63 1d fd 00 ff 1d 62
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.enabled -> False; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 0b 44 4a ed 2a 67 cf fb 2a 62 fd 00 ff d5 a4
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.enabled -> False; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 0b 44 4a ed 2a 67 cf fb 2a 63 fd 00 ff dc ac
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.enabled -> True; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 cf fb 2a 62 fd 00 ff 3f 4e
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.type -> 'OTHER_TYPE_NAME_UNRECORDED'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e2 fd 00 ff 07 ed
+# admark_eq_output1_band1_20260919_154202_985468.report.txt: outputs.1.peq.1.type -> 'Bell'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e3 fd 00 ff 72 99
+# admark_eq_spotcheck_20260919_160517_977989.report.txt: outputs.1.peq.10.frequency -> 1200; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2, '169.254.247.227': 1}
+00 27 44 4a ea 2a 6f f4 7b 2a 09 14 b5 83 c6 96 64 58 4e 2c 31 54 1e 2b 11 e9 d4 b6 4f 87 03 2a 14 54 fc 0f ea 2d 08 fd 00 ff 5c a5
+# admark_eq_spotcheck_20260919_160517_977989.report.txt: outputs.1.peq.10.frequency -> 1200; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2, '169.254.247.227': 1}
+00 0c 44 4a ed 25 67 d6 fb 23 67 a7 fd 00 ff a9 62
+# admark_eq_spotcheck_20260919_160517_977989.report.txt: outputs.1.peq.10.frequency -> 1000; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fb 23 60 ff fd 00 ff 0b 9f
+# admark_eq_spotcheck_20260919_160517_977989.report.txt: inputs.1.peq.1.frequency -> 1200; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 67 d6 fb 2a 67 a7 fd 00 ff c6 04
+# admark_eq_spotcheck_20260919_160517_977989.report.txt: inputs.1.peq.1.frequency -> 1000; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1, '169.254.247.227': 1}
+00 0c 44 4a ed 25 67 d6 fb 2a 60 ff fd 00 ff 26 bb
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'AllPass'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e1 fd 00 ff 39 d0
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'Low Shelf'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 13 44 4a ed 2a 67 d4 fb 2a e0 13 ba 81 ca 16 64 32 53 fd 00 ff 86 87
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'High Shelf'; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 0b 44 4a ed 2a 67 d4 fb 2a e7 fd 00 ff c1 2e
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'High Shelf'; status=performed; target non-poll=2; all non-poll IPs={'169.254.107.75': 2}
+00 0b 44 4a ed 2a 67 d4 fb 2a e7 fd 00 ff da 35
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'Band Pass'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e6 fd 00 ff 1b f5
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'High Pass'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e5 fd 00 ff 68 85
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'Low Pass'; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a eb fd 00 ff a6 45
+# admark_filter_types_output1_band1_20260919_155048_787682.report.txt: outputs.1.peq.1.type -> 'Bell'; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 0b 44 4a ed 2a 67 d4 fb 2a e3 fd 00 ff 08 e3
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-11 dB | polls=150 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 8f 32
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-12 dB | polls=91 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 47 fd 00 ff 67 3e
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-13 dB | polls=103 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 99 fb fd 00 ff ac 48
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-14 dB | polls=93 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 99 9f fd 00 ff 3f bf
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-15 dB | polls=96 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 99 33 fd 00 ff 34 18
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-10 dB | polls=77 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff b0 a6
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-11 dB | polls=73 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 2e 93
+# admark_gain_20260919_134538.report.txt: Input 1 gain=0 dB | polls=71 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 63 17 fd 00 ff 13 e1
+# admark_gain_20260919_134538.report.txt: Input 1 gain=-10 dB | polls=90 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff 89 9f
+# admark_gain_20260919_134538.report.txt: Input 2 gain=-11 dB | polls=77 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff f9 44
+# admark_gain_20260919_134538.report.txt: Input 2 gain=-12 dB | polls=72 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 47 fd 00 ff 97 ce
+# admark_gain_20260919_134538.report.txt: Input 2 gain=-10 dB | polls=73 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff 21 37
+# admark_gain_20260919_134538.report.txt: Input 2 gain=-11 dB | polls=72 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff a6 1b
+# admark_gain_20260919_134538.report.txt: Input 2 gain=-10 dB | polls=76 | nonpoll=1 | 17-byte ED=1
+00 0c 44 4a ed 25 62 d7 7b 2a 9f 0f fd 00 ff 3a 2c
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.gain -> -11; status=performed; target non-poll=1; all non-poll IPs={'169.254.247.227': 1, '169.254.107.75': 1}
+00 0c 44 4a ed 25 62 d7 fb 2a 98 a3 fd 00 ff e8 d5
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.gain -> -12; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0c 44 4a ed 25 62 d7 fb 2a 98 47 fd 00 ff 30 e9
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.mute -> False; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 65 d9 fb 2a 63 fd 00 ff 8b ef
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.mute -> True; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 65 d9 fb 2a 62 fd 00 ff d7 b2
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.phase_invert -> True; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 6a d8 fb 2a 62 fd 00 ff 36 5d
+# admark_map_AD42_basic_output1_eqband1_20260919_153818_970942.report.txt: outputs.1.phase_invert -> False; status=performed; target non-poll=1; all non-poll IPs={'169.254.107.75': 1}
+00 0b 44 4a ed 2a 6a d8 fb 2a 63 fd 00 ff a4 ce
+# admark_output_link_20260919_151800.report.txt: None
+00 0e 44 4a ed 27 60 df fb 2a 63 17 b1 6c fd 00 ff b0 15
+# admark_output_link_20260919_151800.report.txt: None
+00 0e 44 4a ed 27 60 df fa 2a 63 17 b5 54 fd 00 ff 4c d4
+# admark_output_link_20260919_151800.report.txt: None
+00 0e 44 4a ed 27 60 df fb 2a 63 17 b2 84 fd 00 ff d9 97
+# admark_output_link_20260919_151800.report.txt: None
+00 0e 44 4a ed 27 60 df fa 2a 63 17 b2 84 fd 00 ff 87 c8
+# admark_output_link_20260919_151800.report.txt: None
+00 0b 44 4a ed 2a 68 ce fb 28 62 fd 00 ff 93 ee
+# admark_output_link_20260919_151800.report.txt: None
+00 04 44 4a fd 01 ff d1 72
+# admark_output_link_20260919_151800.report.txt: None
+00 18 44 4a ed 27 60 df fb 2a 63 17 b1 6c cc 9c 66 3a cc 2b 36 5a 1c c3 fd 00 ff ae 45

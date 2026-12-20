@@ -15,6 +15,7 @@ use dspctl_proto::model::Model;
 use dspctl_proto::value::Value;
 use dspctl_proto::{Announcement, Key};
 
+pub use discovery::{local_ipv4_subnets, subnet_hosts};
 pub use session::UnitHandle;
 pub use state::{Meters, State};
 

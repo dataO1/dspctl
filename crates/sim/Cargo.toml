@@ -7,9 +7,17 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "dspctl_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dspctl-sim"
+path = "src/main.rs"
+
 [dependencies]
 dspctl-proto.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true

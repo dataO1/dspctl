@@ -435,7 +435,7 @@ impl Model {
                 p(&MIXER, i);
             }
         }
-        if ch % 2 == 0 {
+        if ch.is_multiple_of(2) {
             p(&LINK, 2);
         }
         v
