@@ -8,6 +8,7 @@ pub mod cipher;
 pub mod frame;
 pub mod key;
 pub mod model;
+pub mod setup;
 pub mod value;
 
 pub use announce::Announcement;

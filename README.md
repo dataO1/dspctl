@@ -47,12 +47,26 @@ dspctl -u 192.168.0.50 info
 dspctl -u 192.168.0.50 get in1.gain out1.peq
 dspctl -u 192.168.0.50 set in1.gain -6
 dspctl -u 192.168.0.50 --installer set out1.hpf.freq 35
+dspctl -u 192.168.0.50 --installer set out1.peq.3.gain -2.5
 dspctl -u 192.168.0.50 preset list
 dspctl -u 192.168.0.50 preset recall 2
 dspctl -u 192.168.0.50 dump --presets -o backup.json
 dspctl -u 192.168.0.50 meters
 dspctl params out1                       # every parameter, key and range
 ```
+
+## Setup files (presets as text)
+
+Presets can be written as TOML in engineering units, validated offline, diffed
+against the amp, applied, and stored into a preset slot, all from the CLI:
+
+```sh
+dspctl setup validate examples/dnb-pa-goto.toml
+dspctl -u 192.168.0.50 --installer setup apply examples/dnb-pa-goto.toml --yes --store 2
+dspctl -u 192.168.0.50 setup export -o backup.toml
+```
+
+Format and workflow: [`docs/setup-files.md`](docs/setup-files.md).
 
 ## First contact with real hardware
 

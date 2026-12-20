@@ -1,0 +1,205 @@
+# DnB PA go-to preset (dnb-pa-tuning docs/PRESET-2026-12-19.md, approved 2026-12-20).
+# Setup P1 delays. Values are as typed into ALLControl.
+# Apply:  dspctl -u <amp> --installer setup apply examples/dnb-pa-goto.toml          (dry run)
+#         dspctl -u <amp> --installer setup apply examples/dnb-pa-goto.toml --yes --store 2
+# Limiter thresholds are the dBu values ALLControl shows; the wire value is the
+# same number (dB x 100). Verify on the unit before trusting the speaker limits.
+
+[meta]
+name = "DnB GoTo"
+
+# ---- inputs -------------------------------------------------------------
+[in1]
+mute = false
+[in1.peq.1]
+type = "Low shelf"
+freq = 149
+gain = 9.6
+q = 6.8
+on = true
+[in1.peq.2]
+type = "High shelf"
+freq = 17000
+gain = -12.0
+q = 5.4
+on = true
+
+[in2]
+mute = false
+[in2.peq.1]
+type = "Low shelf"
+freq = 149
+gain = 9.6
+q = 6.8
+on = true
+[in2.peq.2]
+type = "High shelf"
+freq = 17000
+gain = -12.0
+q = 5.4
+on = true
+
+[in3]
+mute = true
+[in4]
+mute = true
+
+# ---- routing: In 1 and In 2 to every output at -6 dB -----------------------
+[out1.mixer]
+in1 = -6.0
+in2 = -6.0
+in3 = -48.0
+in4 = -48.0
+[out2.mixer]
+in1 = -6.0
+in2 = -6.0
+in3 = -48.0
+in4 = -48.0
+[out3.mixer]
+in1 = -6.0
+in2 = -6.0
+in3 = -48.0
+in4 = -48.0
+[out4.mixer]
+in1 = -6.0
+in2 = -6.0
+in3 = -48.0
+in4 = -48.0
+
+# ---- Out 1: Sub -------------------------------------------------------------
+[out1]
+gain = -3.0
+invert = false
+delay = 0.0
+[out1.hpf]
+type = "Linkwitz-Riley 24"
+freq = 33
+on = true
+[out1.lpf]
+type = "Linkwitz-Riley 24"
+freq = 85
+on = true
+[out1.peq.1]
+type = "Bell"
+freq = 57
+gain = -2.0
+q = 4.2
+on = true
+[out1.limiter]
+threshold = 3.0
+release = 300
+attack = 5
+[out1.blc.1]
+threshold = 1.0
+ratio = 10.0
+attack = 3500
+release = 7000
+
+# ---- Out 2: Kick ------------------------------------------------------------
+[out2]
+gain = -2.5
+invert = false
+delay = 5.70
+[out2.hpf]
+type = "Linkwitz-Riley 24"
+freq = 85
+on = true
+[out2.lpf]
+type = "Butterworth 18"
+freq = 197
+on = true
+[out2.peq.1]
+type = "Bell"
+freq = 127
+gain = -7.0
+q = 5.55
+on = true
+[out2.peq.2]
+type = "Bell"
+freq = 158
+gain = -5.5
+q = 7.0
+on = true
+[out2.limiter]
+threshold = 0.2
+release = 150
+attack = 5
+[out2.blc.1]
+threshold = -2.8
+ratio = 10.0
+attack = 1100
+release = 2200
+
+# ---- Out 3: Tops LF ---------------------------------------------------------
+[out3]
+gain = 3.0
+invert = true
+delay = 4.12
+[out3.hpf]
+type = "Linkwitz-Riley 48"
+freq = 187
+on = true
+[out3.lpf]
+type = "Linkwitz-Riley 24"
+freq = 717
+on = true
+[out3.peq.1]
+type = "Bell"
+freq = 260
+gain = -2.0
+q = 5.6
+on = true
+[out3.peq.2]
+type = "Bell"
+freq = 500
+gain = -3.0
+q = 5.6
+on = true
+[out3.limiter]
+threshold = 1.0
+release = 80
+attack = 4          # 4 is displayed as "0 ms"
+[out3.blc.1]
+threshold = -2.0
+ratio = 10.0
+attack = 600
+release = 1200
+
+# ---- Out 4: Tops HF ---------------------------------------------------------
+[out4]
+gain = 4.9
+invert = true
+delay = 4.26
+[out4.hpf]
+type = "Linkwitz-Riley 24"
+freq = 817
+on = true
+[out4.lpf]
+on = false
+[out4.peq.1]
+type = "Bell"
+freq = 1500
+gain = -9.0
+q = 2.0
+on = true
+[out4.peq.2]
+type = "Bell"
+freq = 4100
+gain = -5.2
+q = 2.0
+on = true
+[out4.peq.3]
+type = "High shelf"
+freq = 3000
+gain = -1.5
+q = 3.0             # UNKNOWN: slope was matched by eye in ALLControl; target -0.25 dB at 2 kHz, -0.75 at 3k, -1.15 at 4k, -1.4 at 6k
+on = true
+[out4.limiter]
+threshold = -2.0
+release = 50
+attack = 4
+[out4.blc.1]
+threshold = -5.0
+ratio = 10.0
+attack = 100
+release = 200

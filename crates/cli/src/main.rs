@@ -7,7 +7,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use dspctl_client::proto::key::{Key, MemberId, StructId, OUTPUT_BASE};
-use dspctl_client::proto::model::{Kind, Param, COMMANDS};
+use dspctl_client::proto::model::{Kind, Layer, Param, COMMANDS};
+use dspctl_client::proto::setup::{Issue, Setup};
 use dspctl_client::proto::value::Value;
 use dspctl_client::{ConnectOptions, Event, UnitHandle};
 
@@ -43,12 +44,12 @@ enum Cmd {
     Info,
     /// List all parameters of the model (ids, keys, ranges).
     Params {
-        /// Only this channel: in1..in4, out1..out4, or "global".
+        /// Only this channel: in1..in4, out1..out4, or "unit".
         channel: Option<String>,
     },
-    /// Read values. Selectors: `in1.gain`, `out2.peq.freq.3`, `global.unit.name`, or `all`.
+    /// Read values. Selectors: `in1.gain`, `out2.peq.3.freq`, `out2.peq.3`, `out2`, `unit.name`, or `all`.
     Get { selectors: Vec<String> },
-    /// Write a value in engineering units: `dspctl set in1.gain -6` / `out1.peq.type.2 "Low shelf"`.
+    /// Write a value in engineering units: `dspctl set in1.gain -6` / `out1.peq.2.type "Low shelf"`.
     Set {
         selector: String,
         #[arg(allow_hyphen_values = true)]
@@ -83,6 +84,48 @@ enum Cmd {
     },
     /// Follow value changes.
     Watch,
+    /// Setup files (TOML, engineering units): template, export, validate, diff, apply.
+    Setup {
+        #[command(subcommand)]
+        op: SetupOp,
+    },
+}
+
+#[derive(Subcommand)]
+enum SetupOp {
+    /// Print a complete setup with model defaults (no unit needed).
+    Template {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Check a setup file offline: unknown parameters, wrong types, clamped values.
+    Validate { file: PathBuf },
+    /// Read the unit and write its current setup.
+    Export {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Name stored in [meta].
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Show which parameters in the file differ from the unit.
+    Diff { file: PathBuf },
+    /// Write the file's values to the unit (only those that differ).
+    Apply {
+        file: PathBuf,
+        /// Actually write (without it, only the plan is shown).
+        #[arg(long)]
+        yes: bool,
+        /// Write even if the file has unknown parameters or type errors (they are skipped).
+        #[arg(long)]
+        force: bool,
+        /// After writing, store into this preset slot (1-100).
+        #[arg(long)]
+        store: Option<u8>,
+        /// Preset name for --store (default: [meta] name).
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -121,28 +164,12 @@ fn channel_from(s: &str) -> Result<u8> {
     bail!("unknown channel {s} (use in1..in4, out1..out4, global)")
 }
 
-fn channel_name(ch: u8) -> String {
-    if ch >= OUTPUT_BASE { format!("out{}", ch - OUTPUT_BASE + 1) } else { format!("in{}", ch + 1) }
 }
 
-/// Selector text for a parameter, e.g. `out1.peq.freq.3` (bands 1-based).
-fn selector_of(p: &Param, global: bool) -> String {
-    if global {
-        return format!("global.{}", p.def.id);
-    }
-    let multi = matches!(p.def.id.split('.').next(), Some("peq" | "blc")) || p.def.id == "mixer";
-    let base = format!("{}.{}", channel_name(p.key.channel), p.def.id);
-    if multi {
-        let n = match p.def.id.split('.').next() {
-            Some("blc") if p.def.struct_id == StructId::PEQ => p.key.index - 15 + 1,
-            Some("blc") => p.key.index,
-            Some("mixer") => p.key.index + 1,
-            _ => p.key.index + 1,
-        };
-        format!("{base}.{n}")
-    } else {
-        base
-    }
+/// Selector text for a parameter: the setup-file path (`out1.peq.3.freq`),
+/// or the id for read-only globals (`unit.sw_version`).
+fn selector_of(p: &Param, _global: bool) -> String {
+    dspctl_client::proto::setup::param_path(p).unwrap_or_else(|| p.def.id.to_string())
 }
 
 fn all_params(h: &UnitHandle) -> Vec<(String, Param)> {
@@ -286,7 +313,7 @@ async fn main() -> Result<()> {
             let m = &dspctl_client::proto::model::SBD44_D4;
             let mut list: Vec<(String, Param)> = Vec::new();
             match channel.as_deref() {
-                Some("global") => list.extend(m.global_params().into_iter().map(|p| (selector_of(&p, true), p))),
+                Some("unit" | "global") => list.extend(m.global_params().into_iter().map(|p| (selector_of(&p, true), p))),
                 Some(c) => list.extend(m.channel_params(channel_from(c)?).into_iter().map(|p| (selector_of(&p, false), p))),
                 None => {
                     list.extend(m.global_params().into_iter().map(|p| (selector_of(&p, true), p)));
@@ -520,6 +547,7 @@ async fn main() -> Result<()> {
             println!();
             h.close().await;
         }
+        Cmd::Setup { op } => setup_cmd(&cli, op).await?,
         Cmd::Watch => {
             let h = connect(&cli).await?;
             let mut rx = h.subscribe();
@@ -542,6 +570,162 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn write_text(output: &Option<PathBuf>, text: &str) -> Result<()> {
+    match output {
+        Some(p) => {
+            std::fs::write(p, text)?;
+            eprintln!("wrote {}", p.display());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
+fn load_setup(file: &PathBuf) -> Result<Setup> {
+    let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    Setup::from_toml(&text).map_err(|e| anyhow!("{}: {e}", file.display()))
+}
+
+/// Print issues; returns true if any is fatal (unknown path or wrong type).
+fn report_issues(issues: &[Issue]) -> bool {
+    let mut fatal = false;
+    for i in issues {
+        let kind = match i {
+            Issue::Clamped { .. } | Issue::Rounded { .. } | Issue::Adjusted { .. } => "warning",
+            _ => {
+                fatal = true;
+                "error"
+            }
+        };
+        eprintln!("{kind}: {i}");
+    }
+    fatal
+}
+
+async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
+    let model = &dspctl_client::proto::model::SBD44_D4;
+    match op {
+        SetupOp::Template { output } => write_text(output, &Setup::defaults(model).to_toml(model)),
+        SetupOp::Validate { file } => {
+            let setup = load_setup(file)?;
+            let (writes, issues) = setup.resolve(model);
+            let fatal = report_issues(&issues);
+            let speaker = writes.iter().filter(|w| w.param.def.layer == Layer::Speaker).count();
+            println!("{} parameters ok, {} issues; {} need --installer (speaker layer)", writes.len(), issues.len(), speaker);
+            if fatal {
+                bail!("setup has errors");
+            }
+            Ok(())
+        }
+        SetupOp::Export { output, name } => {
+            let h = connect(cli).await?;
+            full_read(&h).await?;
+            let st = h.state();
+            let current = st.text(&Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, 0, 0)).map(|s| s.trim().to_string());
+            let setup = Setup::from_values(h.model(), &st.values, name.clone().or(current));
+            write_text(output, &setup.to_toml(h.model()))?;
+            h.close().await;
+            Ok(())
+        }
+        SetupOp::Diff { file } => {
+            let setup = load_setup(file)?;
+            let (writes, issues) = setup.resolve(model);
+            report_issues(&issues);
+            let h = connect(cli).await?;
+            let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
+            read_and_wait(&h, &keys).await?;
+            let st = h.state();
+            let mut n = 0;
+            for w in &writes {
+                let cur = st.get(&w.param.key);
+                if cur != Some(&w.value) {
+                    n += 1;
+                    println!("{:<28} {} -> {}", w.path, show(&w.param, cur), show(&w.param, Some(&w.value)));
+                }
+            }
+            println!("{n} of {} differ", writes.len());
+            h.close().await;
+            Ok(())
+        }
+        SetupOp::Apply { file, yes, force, store, name } => {
+            let setup = load_setup(file)?;
+            let (writes, issues) = setup.resolve(model);
+            if report_issues(&issues) && !force {
+                bail!("setup has errors; fix them or pass --force to skip those entries");
+            }
+            let speaker: Vec<&str> = writes.iter().filter(|w| w.param.def.layer == Layer::Speaker).map(|w| w.path.as_str()).collect();
+            if !speaker.is_empty() && !cli.installer {
+                bail!(
+                    "{} speaker-layer parameters (e.g. {}) need --installer; they control crossover/limiter/delay of the outputs",
+                    speaker.len(),
+                    speaker.iter().take(3).copied().collect::<Vec<_>>().join(", ")
+                );
+            }
+            let h = connect(cli).await?;
+            let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
+            read_and_wait(&h, &keys).await?;
+            let st = h.state();
+            let changes: Vec<&dspctl_client::proto::setup::Write> = writes.iter().filter(|w| st.get(&w.param.key) != Some(&w.value)).collect();
+            for w in &changes {
+                println!("{:<28} {} -> {}", w.path, show(&w.param, st.get(&w.param.key)), show(&w.param, Some(&w.value)));
+            }
+            println!("{} of {} parameters change", changes.len(), writes.len());
+            if !yes {
+                println!("dry run; pass --yes to write");
+                h.close().await;
+                return Ok(());
+            }
+            let mut rx = h.subscribe();
+            for w in &changes {
+                h.set(w.param.key, w.value.clone()).with_context(|| w.path.clone())?;
+            }
+            let want: std::collections::BTreeMap<Key, Value> = changes.iter().map(|w| (w.param.key, w.value.clone())).collect();
+            let mut problems = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20 + want.len() as u64 / 10);
+            loop {
+                let st = h.state();
+                let pending = want.iter().filter(|(k, v)| st.get(k) != Some(v) && !problems.iter().any(|(pk, _)| pk == *k)).count();
+                if pending == 0 {
+                    break;
+                }
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                    Ok(Ok(Event::WriteMismatch { key, echoed, .. })) => problems.push((key, format!("unit applied {echoed}"))),
+                    Ok(Ok(Event::WriteFailed(key))) => problems.push((key, "not confirmed".into())),
+                    Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                    Ok(Err(_)) => bail!("session closed"),
+                    Err(_) => bail!("timeout: {pending} writes unconfirmed"),
+                }
+            }
+            for (k, why) in &problems {
+                let path = changes.iter().find(|w| w.param.key == *k).map(|w| w.path.as_str()).unwrap_or("?");
+                eprintln!("warning: {path}: {why}");
+            }
+            println!("applied {} values ({} with problems)", changes.len() - problems.len(), problems.len());
+            if let Some(n) = store {
+                let pname = name.clone().or(setup.name.clone()).filter(|s| !s.is_empty());
+                h.store_preset(*n, pname.as_deref()).await?;
+                println!("stored as preset {n}{}", pname.map(|p| format!(" ({p})")).unwrap_or_default());
+            }
+            h.close().await;
+            Ok(())
+        }
+    }
+}
+
+async fn full_read(h: &UnitHandle) -> Result<()> {
+    let mut rx = h.subscribe();
+    h.read_all(false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Ok(Event::SyncComplete)) => return Ok(()),
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(_)) => bail!("session closed"),
+            Err(_) => bail!("timeout during full read"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,10 +741,11 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), n);
-        assert!(all.contains(&"out1.peq.freq.10".to_string()));
-        assert!(all.contains(&"in1.peq.freq.15".to_string()));
-        assert!(all.contains(&"out2.mixer.4".to_string()));
-        assert!(all.contains(&"in3.blc.threshold.4".to_string()));
+        assert!(all.contains(&"out1.peq.10.freq".to_string()));
+        assert!(all.contains(&"in1.peq.15.freq".to_string()));
+        assert!(all.contains(&"out2.mixer.in4".to_string()));
+        assert!(all.contains(&"in3.blc.4.threshold".to_string()));
+        assert!(all.contains(&"unit.sw_version".to_string()));
     }
 
     #[test]

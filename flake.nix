@@ -103,6 +103,16 @@
         };
         androidSdk = androidComposition.androidsdk;
 
+        # Headless emulator for testing the APK without a phone.
+        androidEmulator = pkgs.androidenv.emulateApp {
+          name = "dspctl-emulator";
+          platformVersion = "35";
+          abiVersion = "x86_64";
+          systemImageType = "google_apis";
+          app = null;
+          enableGPU = false;
+        };
+
         # Runs the vendor ALLControl (from the user's own MSI) under Wine, for
         # differential testing against dspctl-sim. Never shipped.
         allcontrol-wine = pkgs.writeShellApplication {
@@ -129,6 +139,7 @@
         packages = {
           default = dspctl-app;
           inherit dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract;
+          android-emulator = androidEmulator;
         };
 
         apps = {
