@@ -16,6 +16,10 @@ use tracing::{debug, info, warn};
 use crate::stream::{hex, RawItem};
 use crate::MeterFrame;
 
+/// Largest reply the vendor client accepts is 1280 bytes: 10-byte header,
+/// fragments, 2-byte checksum fragment.
+pub const MAX_REPLY_PAYLOAD: usize = 1280 - 10 - 2;
+
 const fn key(s: u8, m: u8, c: u8, i: u8) -> Key {
     Key::new(S(s), M(m), c, i)
 }
@@ -449,7 +453,26 @@ impl Device {
                 }
             }
         }
-        let rsps: Vec<String> = frags[n_meter..].iter().map(describe_fragment).collect();
+        // The vendor client reads each reply with a single recv(1280) and drops
+        // any frame that is not complete in it (d_protocol.py:2432, 4918), so
+        // real units cannot send more. Keep replies within that budget and
+        // drop trailing RSPs; the client re-requests unanswered keys.
+        // UNCERTAIN: the firmware's exact cut-off rule.
+        let mut size = 0usize;
+        let mut keep = frags.len();
+        for (i, f) in frags.iter().enumerate() {
+            let fsize = if f.opcode == opcode::ACTIVITY_LOG { 1 + f.data.len() } else { 2 + f.data.len() };
+            if size + fsize > MAX_REPLY_PAYLOAD {
+                keep = i;
+                break;
+            }
+            size += fsize;
+        }
+        if keep < frags.len() {
+            debug!("reply budget: dropping {} of {} fragments", frags.len() - keep, frags.len());
+            frags.truncate(keep);
+        }
+        let rsps: Vec<String> = frags[n_meter.min(frags.len())..].iter().map(describe_fragment).collect();
         let summary = format!("{}{} RSP [{}]", if meters { "meters + " } else { "" }, rsps.len(), rsps.join(", "));
         (frags, summary)
     }

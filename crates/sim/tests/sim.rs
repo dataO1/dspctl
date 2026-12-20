@@ -474,3 +474,28 @@ async fn ddresetconnectio_closes() {
     assert!(h.violations().is_empty());
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn replies_fit_the_vendor_receive_buffer() {
+    use dspctl_proto::frame::{Item, RequestBuilder};
+    use dspctl_proto::key::{Key, MemberId, StructId};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let sim = dspctl_sim::spawn(dspctl_sim::SimConfig::local()).await.unwrap();
+    let mut s = tokio::net::TcpStream::connect(sim.local_addr()).await.unwrap();
+    // 100 GETs of 16-byte names: far more than 1280 bytes of answers.
+    let mut b = RequestBuilder::new();
+    for n in 1..=100u8 {
+        b.push(Item::Get(Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0)));
+    }
+    s.write_all(&b.build(0, 1)).await.unwrap();
+    let mut hdr = [0u8; 10];
+    s.read_exact(&mut hdr).await.unwrap();
+    let len = dspctl_proto::Reply::frame_len(&hdr).unwrap();
+    assert!(len <= 1280, "reply of {len} bytes");
+    let mut rest = vec![0u8; len - 10];
+    s.read_exact(&mut rest).await.unwrap();
+    let mut frame = hdr.to_vec();
+    frame.extend(rest);
+    let r = dspctl_proto::Reply::decode(&frame).unwrap();
+    assert!(r.fragments.len() > 30);
+}

@@ -181,6 +181,8 @@
           ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
           ANDROID_NDK_ROOT = "${androidSdk}/libexec/android-sdk/ndk/30.0.16248370";
           JAVA_HOME = pkgs.jdk17.home;
+          # Slint's Android backend compiles a Java helper against this jar.
+          ANDROID_JAR = "${androidSdk}/libexec/android-sdk/platforms/android-35/android.jar";
           GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdk}/libexec/android-sdk/build-tools/35.0.0/aapt2";
         };
       });

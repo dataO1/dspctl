@@ -246,6 +246,7 @@ offset  0   1   2   3   4   5   6   7         8        9        10 .. 10+L-1
 - Bytes 3-6 were always zero in the capture. **UNCERTAIN** meaning.
 - Payload byte `k` (frame byte `10+k`) is XORed with `CodeTable[k % 34]` (`d_protocol.py:4920-4924`). Note: modulo 34 here, modulo 32 in requests.
 - There is no trailing checksum byte outside the payload. Integrity comes from the CHECKSUM fragment.
+- **Reply size.** The vendor reads each reply with a single `recv(1280)` and drops any frame not complete in it (`d_protocol.py:2432`, `d_protocol.py:4918`), so units never send more than 1280 bytes. The vendor still sends GET batches whose answers would be larger (e.g. 110 UI_CONTROL keys); the unit answers what fits and the client re-requests the rest. Verified 2026-12-20: real ALLControl (under Wine) against dspctl-sim stalls with >1280-byte replies and syncs fully with the cap. **UNCERTAIN**: the firmware's exact cut-off rule.
 
 ### 4.2 Fragments
 
