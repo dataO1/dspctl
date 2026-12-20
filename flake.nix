@@ -1,0 +1,187 @@
+{
+  description = "dspctl: FOSS network control for ALLDSP/ALLControl amplifiers (Sinbosen D4-3500 and relatives)";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+    crane.url = "github:ipetkov/crane";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { self, nixpkgs, flake-utils, crane, rust-overlay }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ (import rust-overlay) ];
+          config = {
+            allowUnfree = true; # Android SDK
+            android_sdk.accept_license = true;
+          };
+        };
+        lib = pkgs.lib;
+
+        androidTargets = [ "aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android" ];
+
+        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [ "rust-src" "rust-analyzer" "clippy" "rustfmt" ];
+        };
+        rustToolchainAndroid = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [ "rust-src" "rust-analyzer" "clippy" "rustfmt" ];
+          targets = androidTargets;
+        };
+
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+
+        # Libraries the Slint winit/femtovg backend dlopens at runtime.
+        guiRuntimeLibs = with pkgs; [
+          wayland
+          libxkbcommon
+          libGL
+          vulkan-loader
+          fontconfig
+          freetype
+          libx11
+          libxcursor
+          libxi
+          libxrandr
+        ];
+
+        src = lib.cleanSourceWith {
+          src = ./.;
+          filter = path: type:
+            (craneLib.filterCargoSources path type)
+            || (lib.hasSuffix ".slint" path)
+            || (lib.hasInfix "/assets/" path)
+            || (lib.hasInfix "/testdata/" path);
+        };
+
+        commonArgs = {
+          inherit src;
+          pname = "dspctl-workspace";
+          version = "0.1.0";
+          strictDeps = true;
+          nativeBuildInputs = with pkgs; [ pkg-config ];
+          buildInputs = with pkgs; [ fontconfig freetype libxkbcommon wayland ];
+        };
+
+        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+        mkBin = name: craneLib.buildPackage (commonArgs // {
+          inherit cargoArtifacts;
+          pname = name;
+          cargoExtraArgs = "-p ${name}";
+          doCheck = false; # tests run once in checks.tests
+        });
+
+        dspctl-cli = mkBin "dspctl";
+        dspctl-sim = mkBin "dspctl-sim";
+        dspctl-app-unwrapped = mkBin "dspctl-app";
+        dspctl-app = pkgs.symlinkJoin {
+          name = "dspctl-app";
+          paths = [ dspctl-app-unwrapped ];
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          postBuild = ''
+            wrapProgram $out/bin/dspctl-app \
+              --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath guiRuntimeLibs}
+          '';
+          meta.mainProgram = "dspctl-app";
+        };
+
+        # Android SDK + NDK r30 (Slint's prebuilt Skia needs the r30 libc++).
+        androidComposition = pkgs.androidenv.composeAndroidPackages {
+          platformVersions = [ "35" ];
+          buildToolsVersions = [ "35.0.0" ];
+          includeNDK = true;
+          ndkVersions = [ "30.0.16248370" ];
+          abiVersions = [ "arm64-v8a" "x86_64" ];
+          includeEmulator = false;
+          includeSystemImages = false;
+        };
+        androidSdk = androidComposition.androidsdk;
+
+        # Runs the vendor ALLControl (from the user's own MSI) under Wine, for
+        # differential testing against dspctl-sim. Never shipped.
+        allcontrol-wine = pkgs.writeShellApplication {
+          name = "allcontrol-wine";
+          runtimeInputs = with pkgs; [ wineWow64Packages.stable coreutils ];
+          text = builtins.readFile ./scripts/allcontrol-wine.sh;
+        };
+
+        # Extracts + decompiles the vendor app from the user's MSI into
+        # ./vendor-re (gitignored). Used only for protocol research.
+        vendor-extract = pkgs.writeShellApplication {
+          name = "vendor-extract";
+          runtimeInputs = with pkgs; [
+            (msitools.overrideAttrs (_: { doCheck = false; }))
+            unzip
+            python311
+            coreutils
+            findutils
+          ];
+          text = builtins.readFile ./scripts/vendor-extract.sh;
+        };
+      in
+      {
+        packages = {
+          default = dspctl-app;
+          inherit dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract;
+        };
+
+        apps = {
+          default = flake-utils.lib.mkApp { drv = dspctl-app; exePath = "/bin/dspctl-app"; };
+          cli = flake-utils.lib.mkApp { drv = dspctl-cli; exePath = "/bin/dspctl"; };
+          sim = flake-utils.lib.mkApp { drv = dspctl-sim; exePath = "/bin/dspctl-sim"; };
+          allcontrol-wine = flake-utils.lib.mkApp { drv = allcontrol-wine; };
+          vendor-extract = flake-utils.lib.mkApp { drv = vendor-extract; };
+        };
+
+        checks = {
+          inherit dspctl-cli dspctl-sim;
+          app = dspctl-app-unwrapped;
+          tests = craneLib.cargoTest (commonArgs // { inherit cargoArtifacts; });
+          clippy = craneLib.cargoClippy (commonArgs // {
+            inherit cargoArtifacts;
+            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+          });
+          fmt = craneLib.cargoFmt { inherit src; pname = "dspctl"; version = "0.1.0"; };
+        };
+
+        devShells.default = craneLib.devShell {
+          checks = self.checks.${system};
+          packages = with pkgs; [
+            rust-analyzer
+            slint-lsp
+            cargo-nextest
+            wireshark-cli
+            python311
+            wineWow64Packages.stable
+            xvfb-run
+            xdotool
+            imagemagick
+            allcontrol-wine
+            vendor-extract
+          ];
+          LD_LIBRARY_PATH = lib.makeLibraryPath guiRuntimeLibs;
+        };
+
+        devShells.android = pkgs.mkShell {
+          packages = [
+            rustToolchainAndroid
+            androidSdk
+            pkgs.jdk17
+            pkgs.cargo-ndk
+            pkgs.gradle
+            pkgs.pkg-config
+          ];
+          ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
+          ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
+          ANDROID_NDK_ROOT = "${androidSdk}/libexec/android-sdk/ndk/30.0.16248370";
+          JAVA_HOME = pkgs.jdk17.home;
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdk}/libexec/android-sdk/build-tools/35.0.0/aapt2";
+        };
+      });
+}

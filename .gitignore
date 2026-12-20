@@ -1,0 +1,12 @@
+/target
+/result*
+.direnv/
+# Vendor material is never committed: decompiled code, installers, firmware.
+/vendor-re/
+*.msi
+*.ffi
+*.dfi
+*.dfu
+*.pcap
+*.pcapng
+/research/out/

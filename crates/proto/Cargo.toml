@@ -1,0 +1,12 @@
+[package]
+name = "dspctl-proto"
+description = "ALLDSP/ALLControl wire protocol: framing, cipher, keys, value codecs, device model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
