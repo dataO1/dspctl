@@ -389,7 +389,7 @@ async fn main() -> Result<()> {
                 println!(
                     "{sel:<28} {:<22} {:?}  {range}",
                     p.key.to_string(),
-                    p.def.layer
+                    p.layer()
                 );
             }
         }
@@ -706,7 +706,7 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let fatal = report_issues(&issues);
             let speaker = writes
                 .iter()
-                .filter(|w| w.param.def.layer == Layer::Speaker)
+                .filter(|w| w.param.layer() == Layer::Speaker)
                 .count();
             println!(
                 "{} parameters ok, {} issues; {} need --installer (speaker layer)",
@@ -775,7 +775,7 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             }
             let speaker: Vec<&str> = writes
                 .iter()
-                .filter(|w| w.param.def.layer == Layer::Speaker)
+                .filter(|w| w.param.layer() == Layer::Speaker)
                 .map(|w| w.path.as_str())
                 .collect();
             if !speaker.is_empty() && !cli.installer {

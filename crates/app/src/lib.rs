@@ -26,19 +26,27 @@ fn auto_connect_target() -> Option<String> {
             return Some(a.clone());
         }
     }
-    std::env::var("DSPCTL_CONNECT").ok().filter(|s| !s.trim().is_empty())
+    std::env::var("DSPCTL_CONNECT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
         .try_init();
     // Start the network runtime before the window opens.
     let _ = backend::runtime();
     let w = AppWindow::new()?;
     let _app = ui::App::install(&w);
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(33), || ui::with_app(|a| a.tick()));
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(33),
+        || ui::with_app(|a| a.tick()),
+    );
     if let Some(t) = auto_connect_target() {
         ui::with_app(|a| a.connect_str(t));
     }

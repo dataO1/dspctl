@@ -557,7 +557,7 @@ impl UnitHandle {
         }
         let param = sh.model.param(&k);
         if let Some(p) = &param
-            && p.def.layer == Layer::Speaker
+            && p.layer() == Layer::Speaker
             && !sh.opts.installer_mode
         {
             return Err(refused(format!(

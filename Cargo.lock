@@ -1193,8 +1193,6 @@ version = "0.1.0"
 dependencies = [
  "dspctl-client",
  "dspctl-proto",
- "serde",
- "serde_json",
  "slint",
  "slint-build",
  "tokio",
@@ -1209,7 +1207,6 @@ dependencies = [
  "dspctl-proto",
  "if-addrs",
  "serde",
- "serde_json",
  "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",

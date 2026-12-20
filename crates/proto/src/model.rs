@@ -84,6 +84,35 @@ pub struct Param {
     pub key: Key,
 }
 
+/// Layer of a concrete key. Output processing that protects or voices the
+/// speakers (crossover, PEQ, limiter, compressors, polarity, speaker delay)
+/// is the speaker layer regardless of the definition's default, which
+/// describes the input use (device-model 3.0/3.5).
+pub fn layer_of(key: &Key, def: &ParamDef) -> Layer {
+    if key.channel >= OUTPUT_BASE
+        && matches!(
+            key.struct_id,
+            StructId::HPF
+                | StructId::LPF
+                | StructId::PEQ
+                | StructId::LIMITER
+                | StructId::COMPRESSOR
+                | StructId::INVERT
+                | StructId::DELAY
+        )
+    {
+        return Layer::Speaker;
+    }
+    def.layer
+}
+
+impl Param {
+    /// Effective layer of this parameter (see [`layer_of`]).
+    pub fn layer(&self) -> Layer {
+        layer_of(&self.key, self.def)
+    }
+}
+
 impl ParamDef {
     pub fn format(&self) -> Format {
         self.member_id.format()
@@ -998,6 +1027,25 @@ mod tests {
         assert_eq!(check_write(&SBD44_D4, &k, 2400), Ok(1260));
         let k = Key::new(StructId::LIMITER, MemberId::THRESHOLD, 0, 0);
         assert_eq!(check_write(&SBD44_D4, &k, 2400), Ok(2400));
+    }
+
+    #[test]
+    fn output_processing_is_speaker_layer() {
+        let m = &SBD44_D4;
+        for p in m.channel_params(128) {
+            let speaker = matches!(
+                p.def.id.split('.').next(),
+                Some("hpf" | "lpf" | "peq" | "limiter" | "comp" | "blc" | "invert" | "delay")
+            );
+            assert_eq!(p.layer() == Layer::Speaker, speaker, "{}", p.def.id);
+        }
+        // Input processing stays editable without installer mode
+        // (BLC enable and polarity are developer-only in the vendor skin).
+        for p in m.channel_params(0) {
+            if !matches!(p.def.id, "invert" | "blc.on") {
+                assert_ne!(p.layer(), Layer::Speaker, "{}", p.def.id);
+            }
+        }
     }
 
     #[test]

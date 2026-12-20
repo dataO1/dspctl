@@ -1,0 +1,472 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Api, Ui, PV, PVGroup, BandRow } from "globals.slint";
+import { Btn, Card, Badge, SectionTitle, ValueBox, Toggle, ParamRow } from "widgets.slint";
+
+component EqGraph inherits Rectangle {
+    background: #090b0e;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    for g in Ui.grid-x: Rectangle {
+        x: g.pos * root.width;
+        y: 0;
+        width: 1px;
+        height: root.height;
+        background: g.major ? #ffffff26 : #ffffff10;
+    }
+    for g in Ui.grid-x: Text {
+        x: g.pos * root.width + 3px;
+        y: root.height - 15px;
+        text: g.label;
+        color: Theme.dim;
+        font-size: 10px;
+    }
+    for g in Ui.grid-y: Rectangle {
+        x: 0;
+        y: g.pos * root.height;
+        width: root.width;
+        height: 1px;
+        background: g.major ? #ffffff30 : #ffffff10;
+    }
+    for g in Ui.grid-y: Text {
+        x: 3px;
+        y: g.pos * root.height - 13px;
+        text: g.label;
+        color: Theme.dim;
+        font-size: 10px;
+    }
+    for p in Ui.curve-bands: Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        fit: fill;
+        commands: p;
+        stroke: #ffffff28;
+        stroke-width: 1px;
+    }
+    Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        fit: fill;
+        commands: Ui.curve-xover;
+        stroke: Theme.orange.with-alpha(0.8);
+        stroke-width: 1.5px;
+    }
+    Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        fit: fill;
+        commands: Ui.curve-sel;
+        stroke: #7fc4ff;
+        stroke-width: 1.5px;
+    }
+    Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        fit: fill;
+        commands: Ui.curve-total;
+        stroke: #ffffff;
+        stroke-width: 2.5px;
+    }
+    for b in Ui.bands: Rectangle {
+        property <length> d: b.index == Ui.sel-band ? (Theme.compact ? 26px : 22px) : (Theme.compact ? 20px : 16px);
+        x: b.x * root.width - self.d / 2;
+        y: b.y * root.height - self.d / 2;
+        width: self.d;
+        height: self.d;
+        border-radius: self.d / 2;
+        background: b.active ? b.color : transparent;
+        border-width: b.index == Ui.sel-band ? 2px : 1px;
+        border-color: b.index == Ui.sel-band ? #ffffff : b.color;
+        Text {
+            text: b.label;
+            color: b.active ? #000000 : b.color;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: Ui.connected;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Api.graph-press(self.mouse-x / root.width, self.mouse-y / root.height, root.width, root.height);
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                Api.graph-release();
+            }
+        }
+        moved => {
+            Api.graph-drag(self.mouse-x / root.width, self.mouse-y / root.height);
+        }
+        scroll-event(e) => {
+            Api.graph-wheel(self.mouse-x / root.width, self.mouse-y / root.height, root.width, root.height, e.delta-y > 0 ? 1 : -1);
+            return accept;
+        }
+    }
+}
+
+component BandTable inherits VerticalLayout {
+    spacing: 3px;
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            width: 26px;
+            text: "#";
+            color: Theme.dim;
+            font-size: Theme.small;
+        }
+        Text {
+            width: Theme.compact ? 44px : 46px;
+            text: "On";
+            color: Theme.dim;
+            font-size: Theme.small;
+        }
+        Text {
+            text: "Type";
+            color: Theme.dim;
+            font-size: Theme.small;
+            horizontal-stretch: 1.3;
+        }
+        Text {
+            text: "Freq";
+            color: Theme.dim;
+            font-size: Theme.small;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "Q";
+            color: Theme.dim;
+            font-size: Theme.small;
+            horizontal-stretch: 0.8;
+        }
+        Text {
+            text: "Gain";
+            color: Theme.dim;
+            font-size: Theme.small;
+            horizontal-stretch: 1;
+        }
+    }
+    for b in Ui.bands: Rectangle {
+        background: b.index == Ui.sel-band ? Theme.accent.with-alpha(0.12) : transparent;
+        border-radius: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            Rectangle {
+                width: 26px;
+                Text {
+                    text: b.label;
+                    color: b.color;
+                    font-size: Theme.font;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        Api.select-band(b.index);
+                    }
+                }
+            }
+            Toggle {
+                width: Theme.compact ? 44px : 46px;
+                pv: b.on;
+                on-text: "On";
+                off-text: "Off";
+            }
+            ValueBox {
+                pv: b.type;
+                horizontal-stretch: 1.3;
+                font-size: Theme.small;
+            }
+            ValueBox {
+                pv: b.freq;
+                horizontal-stretch: 1;
+                font-size: Theme.small;
+            }
+            ValueBox {
+                pv: b.q;
+                horizontal-stretch: 0.8;
+                drag-span: 500px;
+                font-size: Theme.small;
+            }
+            ValueBox {
+                pv: b.gain;
+                horizontal-stretch: 1;
+                font-size: Theme.small;
+            }
+        }
+    }
+}
+
+component PVList inherits VerticalLayout {
+    in property <[PV]> params;
+    in property <length> label-width: 120px;
+    spacing: 6px;
+    for p in root.params: ParamRow {
+        pv: p;
+        label-width: root.label-width;
+    }
+}
+
+component BasicCard inherits Card {
+    title: "CHANNEL";
+    PVList {
+        params: Ui.ch-basic;
+    }
+    if Ui.delay-hint != "": Text {
+        text: Ui.delay-hint;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        if Ui.link-text != "": Toggle {
+            pv: Ui.ch-link;
+            on-text: "Linked";
+            off-text: "Link";
+        }
+        Text {
+            text: Ui.link-text;
+            color: Theme.dim;
+            font-size: Theme.small;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: "Copy this channel to";
+            color: Theme.dim;
+            font-size: Theme.font;
+            vertical-alignment: center;
+        }
+        for t[i] in Ui.copy-targets: Btn {
+            text: t;
+            enabled: Ui.connected && !Ui.read-only;
+            clicked => {
+                Api.copy-channel(i);
+            }
+        }
+    }
+}
+
+component XoverCard inherits Card {
+    title: "CROSSOVER";
+    Text {
+        text: "High-pass";
+        color: Theme.text;
+        font-size: Theme.font;
+        font-weight: 600;
+    }
+    PVList {
+        params: Ui.ch-hpf;
+    }
+    Text {
+        text: "Low-pass";
+        color: Theme.text;
+        font-size: Theme.font;
+        font-weight: 600;
+    }
+    PVList {
+        params: Ui.ch-lpf;
+    }
+}
+
+component LimiterCard inherits Card {
+    title: "LIMITER";
+    PVList {
+        params: Ui.ch-limiter;
+    }
+    if Ui.limiter-note != "": Text {
+        text: Ui.limiter-note;
+        color: Theme.warn;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+component CompCard inherits Card {
+    title: "COMPRESSOR";
+    PVList {
+        params: Ui.ch-comp;
+    }
+}
+
+component BlcCard inherits Card {
+    title: "BAND COMPRESSORS";
+    for g in Ui.ch-blc: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: g.title;
+            color: Theme.text;
+            font-size: Theme.font;
+            font-weight: 600;
+        }
+        PVList {
+            params: g.params;
+            label-width: 100px;
+        }
+    }
+}
+
+component SelBandCard inherits Card {
+    title: Ui.sel-band-title;
+    if Theme.compact: VerticalLayout {
+        spacing: 6px;
+        for p in Ui.sel-band-params: ParamRow {
+            pv: p;
+            label-width: 80px;
+        }
+    }
+    if !Theme.compact: HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 6px;
+            for p[i] in Ui.sel-band-params: ParamRow {
+                visible: i < 3;
+                height: i < 3 ? self.preferred-height : 0;
+                pv: p;
+                label-width: 80px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            for p[i] in Ui.sel-band-params: ParamRow {
+                visible: i >= 3;
+                height: i >= 3 ? self.preferred-height : 0;
+                pv: p;
+                label-width: 80px;
+            }
+        }
+    }
+    if Ui.sel-band-hint != "": Text {
+        text: Ui.sel-band-hint;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+export component ChannelPage inherits Rectangle {
+    sv1 := ScrollView {
+        content-width: sv1.visible-width;
+        VerticalLayout {
+            width: sv1.visible-width;
+            padding: Theme.compact ? 10px : 16px;
+            spacing: 10px;
+            alignment: start;
+            if !Theme.compact: HorizontalLayout {
+                spacing: 4px;
+                for t[i] in Ui.channel-tabs: Btn {
+                    text: t;
+                    active: i == Ui.sel-ch;
+                    horizontal-stretch: 1;
+                    font-size: Theme.small;
+                    clicked => {
+                        Api.select-channel(i);
+                    }
+                }
+            }
+            if Theme.compact: GridLayout {
+                spacing: 4px;
+                Row {
+                    for i in [0, 1, 2, 3]: Btn {
+                        text: Ui.channel-tabs[i];
+                        active: i == Ui.sel-ch;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            Api.select-channel(i);
+                        }
+                    }
+                }
+                Row {
+                    for i in [4, 5, 6, 7]: Btn {
+                        text: Ui.channel-tabs[i];
+                        active: i == Ui.sel-ch;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            Api.select-channel(i);
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                SectionTitle {
+                    text: Ui.ch-title;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { }
+                if Ui.speaker-locked: Badge {
+                    text: "Speaker layer locked";
+                    tint: Theme.warn;
+                }
+            }
+            EqGraph {
+                height: Theme.compact ? 220px : 300px;
+            }
+            Text {
+                text: "Drag a band handle (frequency ↔, gain ↕). Mouse wheel on a handle changes Q. White = total response, orange = crossover.";
+                color: Theme.dim;
+                font-size: Theme.small;
+                wrap: word-wrap;
+            }
+            SelBandCard { }
+            if Theme.compact: VerticalLayout {
+                spacing: 10px;
+                Card {
+                    title: "PARAMETRIC EQ";
+                    BandTable { }
+                }
+                BasicCard { }
+                XoverCard { }
+                LimiterCard { }
+                CompCard { }
+                BlcCard { }
+            }
+            if !Theme.compact: Card {
+                title: "PARAMETRIC EQ";
+                BandTable { }
+            }
+            if !Theme.compact: HorizontalLayout {
+                spacing: 10px;
+                alignment: stretch;
+                VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    BasicCard { }
+                    XoverCard { }
+                    LimiterCard { }
+                    CompCard { }
+                }
+                VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    BlcCard { }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,2720 @@
+//! UI controller: owns the session handle and a mirror of the unit's values,
+//! builds the Slint models from the model catalog and handles callbacks.
+//!
+//! Everything here runs on the UI thread. Network work goes through
+//! `backend::spawn`; client events arrive through the inbox drained by
+//! [`App::tick`] (every 33 ms; meters at most at the chosen rate, <= 20 Hz).
+//! Models are created once and updated row by row, so open dialogs and
+//! drags survive refreshes.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use dspctl_client::{ConnectOptions, ConnectionState, Discovered, Meters, UnitHandle};
+use dspctl_proto::key::{Key, MemberId, OUTPUT_BASE, StructId, access, filter, user};
+use dspctl_proto::model::{self, Kind, Layer, Model, ParamDef, SBD44_D4, status};
+use dspctl_proto::value::Value;
+use dspctl_proto::{Announcement, CONTROL_PORT};
+use slint::{
+    Color, ComponentHandle, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
+
+use crate::backend::{self, Inbox, SharedInbox, lock};
+use crate::backup;
+use crate::curves::{self, Band, Xover};
+use crate::params::{self, Registry};
+use crate::{
+    Api, AppWindow, BandRow, Flag, GridLine, KV, MeterV, MixRow, PV, PVGroup, PresetRow, Strip, Ui,
+    UnitRow,
+};
+
+// Pseudo ids for UI items that are not plain keys.
+const ID_STARTUP: i32 = -10;
+const ID_PANEL_BASE: i32 = -20;
+const ID_STORE_BASE: i32 = -1000;
+const PANEL_BITS: [(u32, &str); 3] = [
+    (status::DIM_DISPLAY, "Dim display"),
+    (status::DISABLE_DISPLAY, "Display off"),
+    (status::LOCK_FRONT_PANEL_KEYS, "Lock front-panel keys"),
+];
+/// Deferred action run when a confirmation dialog is accepted.
+type Action = Box<dyn FnOnce(&mut App)>;
+
+const STARTUP_LAST: i64 = 252;
+const HANDLE_RADIUS_PX: f64 = 26.0;
+
+thread_local! {
+    static APP: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };
+    static OPTIONS: RefCell<HashMap<usize, ModelRc<SharedString>>> = RefCell::new(HashMap::new());
+}
+
+/// Run `f` with the app, if it is not already borrowed (re-entrancy is
+/// dropped instead of panicking).
+pub fn with_app(f: impl FnOnce(&mut App)) {
+    let app = APP.with(|a| a.borrow().clone());
+    if let Some(app) = app {
+        match app.try_borrow_mut() {
+            Ok(mut a) => f(&mut a),
+            Err(_) => tracing::warn!("ui callback dropped (re-entrant)"),
+        }
+    }
+}
+
+fn ss(s: impl AsRef<str>) -> SharedString {
+    SharedString::from(s.as_ref())
+}
+
+fn vm<T: Clone + 'static>() -> Rc<VecModel<T>> {
+    Rc::new(VecModel::default())
+}
+
+/// Update a model in place: only changed rows are touched.
+fn sync<T: Clone + PartialEq + 'static>(m: &VecModel<T>, v: Vec<T>) {
+    if m.row_count() != v.len() {
+        m.set_vec(v);
+        return;
+    }
+    for (i, item) in v.into_iter().enumerate() {
+        if m.row_data(i).as_ref() != Some(&item) {
+            m.set_row_data(i, item);
+        }
+    }
+}
+
+fn options_model(opts: &'static [(i64, &'static str)]) -> ModelRc<SharedString> {
+    let ptr = opts.as_ptr() as usize;
+    OPTIONS.with(|c| {
+        c.borrow_mut()
+            .entry(ptr)
+            .or_insert_with(|| {
+                ModelRc::new(VecModel::from(
+                    opts.iter().map(|(_, n)| ss(n)).collect::<Vec<_>>(),
+                ))
+            })
+            .clone()
+    })
+}
+
+fn empty_options() -> ModelRc<SharedString> {
+    options_model(&[])
+}
+
+fn ch_label(ch: u8) -> String {
+    if ch >= OUTPUT_BASE {
+        format!("Out {}", ch - OUTPUT_BASE + 1)
+    } else {
+        format!("In {}", ch + 1)
+    }
+}
+
+fn band_color(i: usize) -> Color {
+    const P: [(u8, u8, u8); 8] = [
+        (0x5d, 0xb8, 0xff),
+        (0x6e, 0xe7, 0x8f),
+        (0xff, 0xc8, 0x57),
+        (0xff, 0x7a, 0x7a),
+        (0xc3, 0x8b, 0xff),
+        (0x4d, 0xe1, 0xd2),
+        (0xff, 0x9f, 0x43),
+        (0xf7, 0x8f, 0xd1),
+    ];
+    let (r, g, b) = P[i % P.len()];
+    Color::from_rgb_u8(r, g, b)
+}
+
+struct Models {
+    discovered: Rc<VecModel<UnitRow>>,
+    inputs: Rc<VecModel<Strip>>,
+    outputs: Rc<VecModel<Strip>>,
+    meters_in: Rc<VecModel<MeterV>>,
+    meters_out: Rc<VecModel<MeterV>>,
+    mixer: Rc<VecModel<MixRow>>,
+    mixer_rows: Vec<Rc<VecModel<PV>>>,
+    mixer_cols: Rc<VecModel<SharedString>>,
+    channel_tabs: Rc<VecModel<SharedString>>,
+    copy_targets: Rc<VecModel<SharedString>>,
+    ch_basic: Rc<VecModel<PV>>,
+    ch_hpf: Rc<VecModel<PV>>,
+    ch_lpf: Rc<VecModel<PV>>,
+    ch_limiter: Rc<VecModel<PV>>,
+    ch_comp: Rc<VecModel<PV>>,
+    ch_blc: Rc<VecModel<PVGroup>>,
+    blc_inner: Vec<Rc<VecModel<PV>>>,
+    bands: Rc<VecModel<BandRow>>,
+    sel_band_params: Rc<VecModel<PV>>,
+    curve_bands: Rc<VecModel<SharedString>>,
+    grid_x: Rc<VecModel<GridLine>>,
+    grid_y: Rc<VecModel<GridLine>>,
+    presets: Rc<VecModel<PresetRow>>,
+    backup_files: Rc<VecModel<SharedString>>,
+    info: Rc<VecModel<KV>>,
+    status_flags: Rc<VecModel<Flag>>,
+    rights: Rc<VecModel<Flag>>,
+    panel_toggles: Rc<VecModel<PV>>,
+}
+
+pub struct App {
+    w: slint::Weak<AppWindow>,
+    m: Models,
+    inbox: SharedInbox,
+    sess: u64,
+    handle: Option<UnitHandle>,
+    reg: Registry,
+    values: HashMap<Key, Value>,
+    meters: Meters,
+    meters_new: bool,
+    last_meters: Instant,
+    conn: ConnectionState,
+    installer: bool,
+    read_only: bool,
+    meter_rate: i32,
+    target: Option<(SocketAddr, Option<Announcement>)>,
+    discovered: Vec<Discovered>,
+    sel_ch: usize,
+    sel_band: usize,
+    drag: Option<(usize, f64, f64)>,
+    copy_targets: Vec<u8>,
+    pending: Option<Action>,
+    toast_timer: Timer,
+    dirty: bool,
+    backup_dir: PathBuf,
+    backup_files: Vec<PathBuf>,
+    view: curves::View,
+    startup_names: Vec<String>,
+    startup_opts: ModelRc<SharedString>,
+    net_pushed: (i64, i64),
+    syncing: bool,
+}
+
+impl App {
+    pub fn install(w: &AppWindow) -> Rc<RefCell<App>> {
+        let m = Models {
+            discovered: vm(),
+            inputs: vm(),
+            outputs: vm(),
+            meters_in: vm(),
+            meters_out: vm(),
+            mixer: vm(),
+            mixer_rows: (0..SBD44_D4.outputs).map(|_| vm()).collect(),
+            mixer_cols: vm(),
+            channel_tabs: vm(),
+            copy_targets: vm(),
+            ch_basic: vm(),
+            ch_hpf: vm(),
+            ch_lpf: vm(),
+            ch_limiter: vm(),
+            ch_comp: vm(),
+            ch_blc: vm(),
+            blc_inner: (0..SBD44_D4.blc_bands).map(|_| vm()).collect(),
+            bands: vm(),
+            sel_band_params: vm(),
+            curve_bands: vm(),
+            grid_x: vm(),
+            grid_y: vm(),
+            presets: vm(),
+            backup_files: vm(),
+            info: vm(),
+            status_flags: vm(),
+            rights: vm(),
+            panel_toggles: vm(),
+        };
+        let ui = w.global::<Ui>();
+        ui.set_discovered(m.discovered.clone().into());
+        ui.set_inputs(m.inputs.clone().into());
+        ui.set_outputs(m.outputs.clone().into());
+        ui.set_meters_in(m.meters_in.clone().into());
+        ui.set_meters_out(m.meters_out.clone().into());
+        ui.set_mixer(m.mixer.clone().into());
+        ui.set_mixer_cols(m.mixer_cols.clone().into());
+        ui.set_channel_tabs(m.channel_tabs.clone().into());
+        ui.set_copy_targets(m.copy_targets.clone().into());
+        ui.set_ch_basic(m.ch_basic.clone().into());
+        ui.set_ch_hpf(m.ch_hpf.clone().into());
+        ui.set_ch_lpf(m.ch_lpf.clone().into());
+        ui.set_ch_limiter(m.ch_limiter.clone().into());
+        ui.set_ch_comp(m.ch_comp.clone().into());
+        ui.set_ch_blc(m.ch_blc.clone().into());
+        ui.set_bands(m.bands.clone().into());
+        ui.set_sel_band_params(m.sel_band_params.clone().into());
+        ui.set_curve_bands(m.curve_bands.clone().into());
+        ui.set_grid_x(m.grid_x.clone().into());
+        ui.set_grid_y(m.grid_y.clone().into());
+        ui.set_presets(m.presets.clone().into());
+        ui.set_backup_files(m.backup_files.clone().into());
+        ui.set_info(m.info.clone().into());
+        ui.set_status_flags(m.status_flags.clone().into());
+        ui.set_rights(m.rights.clone().into());
+        ui.set_panel_toggles(m.panel_toggles.clone().into());
+
+        let backup_dir = backup::default_dir();
+        ui.set_backup_dir(ss(backup_dir.display().to_string()));
+
+        let app = App {
+            w: w.as_weak(),
+            m,
+            inbox: SharedInbox::default(),
+            sess: 0,
+            handle: None,
+            reg: Registry::new(&SBD44_D4),
+            values: HashMap::new(),
+            meters: Meters::default(),
+            meters_new: true,
+            last_meters: Instant::now(),
+            conn: ConnectionState::Closed,
+            installer: false,
+            read_only: false,
+            meter_rate: 20,
+            target: None,
+            discovered: Vec::new(),
+            sel_ch: 0,
+            sel_band: 0,
+            drag: None,
+            copy_targets: Vec::new(),
+            pending: None,
+            toast_timer: Timer::default(),
+            dirty: true,
+            backup_dir,
+            backup_files: Vec::new(),
+            view: curves::View::default(),
+            startup_names: Vec::new(),
+            startup_opts: empty_options(),
+            net_pushed: (-1, -1),
+            syncing: false,
+        };
+        let app = Rc::new(RefCell::new(app));
+        APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+        Self::wire(w);
+        app.borrow_mut().init_static();
+        app
+    }
+
+    fn wire(w: &AppWindow) {
+        let api = w.global::<Api>();
+        api.on_set_frac(|id, f| with_app(|a| a.set_frac(id, f)));
+        api.on_nudge(|id, d| with_app(|a| a.nudge(id, d)));
+        api.on_toggle(|id| with_app(|a| a.toggle(id)));
+        api.on_choose(|id, i| with_app(|a| a.choose(id, i)));
+        api.on_entry_commit(|id, s| with_app(|a| a.entry_commit(id, s.to_string())));
+        api.on_page_changed(|p| with_app(|a| a.page_changed(p)));
+        api.on_select_channel(|i| with_app(|a| a.select_channel(i)));
+        api.on_select_band(|i| with_app(|a| a.select_band(i)));
+        api.on_graph_press(|x, y, w, h| with_app(|a| a.graph_press(x, y, w, h)));
+        api.on_graph_drag(|x, y| with_app(|a| a.graph_drag(x, y)));
+        api.on_graph_release(|| with_app(|a| a.drag = None));
+        api.on_graph_wheel(|x, y, w, h, d| with_app(|a| a.graph_wheel(x, y, w, h, d)));
+        api.on_copy_channel(|i| with_app(|a| a.copy_channel_ask(i)));
+        api.on_discover(|| with_app(|a| a.discover()));
+        api.on_connect_addr(|s| with_app(|a| a.connect_str(s.to_string())));
+        api.on_connect_row(|i| with_app(|a| a.connect_row(i)));
+        api.on_disconnect(|| with_app(|a| a.disconnect(true)));
+        api.on_recall_preset(|n| with_app(|a| a.recall_ask(n)));
+        api.on_store_preset(|n| with_app(|a| a.store_ask(n)));
+        api.on_save_backup(|| with_app(|a| a.save_backup()));
+        api.on_refresh_backups(|| with_app(|a| a.refresh_backups()));
+        api.on_load_backup(|i| with_app(|a| a.load_backup_ask(i)));
+        api.on_standby(|on| with_app(|a| a.standby(on)));
+        api.on_locate(|| with_app(|a| a.locate()));
+        api.on_login(|pw| with_app(|a| a.login(pw.to_string())));
+        api.on_apply_network(|ip, mask, dhcp| {
+            with_app(|a| a.network_ask(ip.to_string(), mask.to_string(), dhcp))
+        });
+        api.on_set_installer(|on| with_app(|a| a.installer_ask(on)));
+        api.on_set_read_only(|on| with_app(|a| a.set_read_only(on)));
+        api.on_set_meter_rate(|r| with_app(|a| a.set_meter_rate(r)));
+        api.on_confirm_ok(|| {
+            let act = APP
+                .with(|a| a.borrow().clone())
+                .and_then(|app| app.try_borrow_mut().ok().and_then(|mut a| a.pending.take()));
+            if let Some(act) = act {
+                with_app(act);
+            }
+        });
+        api.on_confirm_cancel(|| with_app(|a| a.pending = None));
+    }
+
+    fn ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
+        self.w.upgrade().map(|w| f(&w.global::<Ui>()))
+    }
+
+    fn init_static(&mut self) {
+        let mut gx = Vec::new();
+        for (f, label) in [
+            (20.0, "20"),
+            (50.0, "50"),
+            (100.0, "100"),
+            (200.0, "200"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2000.0, "2k"),
+            (5000.0, "5k"),
+            (10000.0, "10k"),
+        ] {
+            gx.push(GridLine {
+                pos: curves::freq_to_frac(f) as f32,
+                label: ss(label),
+                major: true,
+            });
+        }
+        for f in [
+            30.0, 40.0, 60.0, 70.0, 80.0, 90.0, 300.0, 400.0, 600.0, 700.0, 800.0, 900.0, 3000.0,
+            4000.0, 6000.0, 7000.0, 8000.0, 9000.0,
+        ] {
+            gx.push(GridLine {
+                pos: curves::freq_to_frac(f) as f32,
+                label: ss(""),
+                major: false,
+            });
+        }
+        sync(&self.m.grid_x, gx);
+        let mut gy = Vec::new();
+        let mut db = self.view.top_db - 6.0;
+        while db > self.view.bottom_db {
+            gy.push(GridLine {
+                pos: self.view.db_to_frac(db) as f32,
+                label: ss(format!("{db:+.0}")),
+                major: db == 0.0,
+            });
+            db -= 6.0;
+        }
+        sync(&self.m.grid_y, gy);
+        self.refresh_backups();
+        self.refresh();
+    }
+
+    // ---- state helpers ------------------------------------------------------
+
+    fn model(&self) -> &'static Model {
+        self.reg.model
+    }
+
+    fn live(&self) -> bool {
+        self.handle.is_some()
+            && matches!(
+                self.conn,
+                ConnectionState::Connected | ConnectionState::Syncing
+            )
+    }
+
+    fn effective_read_only(&self) -> bool {
+        self.read_only || self.handle.as_ref().is_some_and(|h| h.is_read_only())
+    }
+
+    fn can_edit(&self, key: &Key, def: &ParamDef) -> bool {
+        self.live()
+            && !self.effective_read_only()
+            && !matches!(def.kind, Kind::ReadOnly | Kind::Command)
+            && (layer_of(key, def) != Layer::Speaker || self.installer)
+    }
+
+    fn int(&self, k: &Key) -> Option<i64> {
+        self.values.get(k).and_then(Value::as_int)
+    }
+
+    fn text(&self, k: &Key) -> Option<&str> {
+        self.values.get(k).and_then(Value::as_str)
+    }
+
+    fn raw_or_default(&self, k: &Key) -> i64 {
+        self.int(k)
+            .or_else(|| self.reg.def(k).map(|d| d.default))
+            .unwrap_or(0)
+    }
+
+    fn gk(def: &ParamDef) -> Key {
+        Key::new(def.struct_id, def.member_id, 0, 0)
+    }
+
+    fn ck(def: &ParamDef, ch: u8, idx: u8) -> Key {
+        Key::new(def.struct_id, def.member_id, ch, idx)
+    }
+
+    fn status_bits(&self) -> Option<u32> {
+        self.int(&Self::gk(&model::HW_STATUS)).map(|v| v as u32)
+    }
+
+    fn channel_at(&self, i: usize) -> u8 {
+        self.model().channels().nth(i).unwrap_or(0)
+    }
+
+    fn channel_name(&self, ch: u8) -> String {
+        let n = self
+            .text(&Self::ck(&model::NAME, ch, 0))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if n.is_empty() { ch_label(ch) } else { n }
+    }
+
+    fn describe(&self, k: &Key) -> String {
+        match self.reg.def(k) {
+            Some(d)
+                if d.struct_id == StructId::GLOBAL
+                    || d.struct_id == StructId::PRESET_GLOBAL && k.channel == 0 =>
+            {
+                d.label.to_string()
+            }
+            Some(d) => format!("{} {}", ch_label(k.channel), d.label),
+            None => k.to_string(),
+        }
+    }
+
+    fn link_key(ch: u8) -> Key {
+        Self::ck(&model::LINK, ch & !1, 2)
+    }
+
+    fn pv_def(&self, key: Key, def: &'static ParamDef, label: Option<&str>) -> PV {
+        let known = self.values.contains_key(&key);
+        let raw = self.int(&key).unwrap_or(def.default);
+        let (kind, value, frac, text, options) = match def.kind {
+            Kind::Number { scale, .. } => (
+                0,
+                (raw as f64 / scale) as f32,
+                params::frac_of(def, raw),
+                params::display(def, &key, raw),
+                empty_options(),
+            ),
+            Kind::Bool => (
+                1,
+                if raw != 0 { 1.0 } else { 0.0 },
+                0.0,
+                def.display(raw),
+                empty_options(),
+            ),
+            Kind::Enum(opts) => {
+                let idx = opts
+                    .iter()
+                    .position(|(v, _)| *v == raw)
+                    .map(|i| i as f32)
+                    .unwrap_or(-1.0);
+                (2, idx, 0.0, def.display(raw), options_model(opts))
+            }
+            Kind::Text(_) => (
+                3,
+                0.0,
+                0.0,
+                self.text(&key).unwrap_or("").to_string(),
+                empty_options(),
+            ),
+            _ => (4, raw as f32, 0.0, raw.to_string(), empty_options()),
+        };
+        PV {
+            id: params::encode(&key),
+            label: ss(label.unwrap_or(def.label)),
+            kind,
+            value,
+            frac,
+            text: ss(text),
+            options,
+            enabled: self.can_edit(&key, def),
+            known,
+            note: ss(""),
+        }
+    }
+
+    fn pv(&self, key: Key, label: Option<&str>) -> PV {
+        match self.reg.def(&key) {
+            Some(def) => self.pv_def(key, def, label),
+            None => PV {
+                id: params::encode(&key),
+                label: ss(label.unwrap_or("?")),
+                kind: 4,
+                known: false,
+                ..Default::default()
+            },
+        }
+    }
+
+    // ---- toasts and dialogs -------------------------------------------------
+
+    pub fn toast(&mut self, msg: impl Into<String>, error: bool) {
+        let msg = msg.into();
+        if error {
+            tracing::warn!("{msg}");
+        } else {
+            tracing::info!("{msg}");
+        }
+        self.ui(|u| {
+            u.set_toast(ss(&msg));
+            u.set_toast_error(error);
+            u.set_toast_visible(true);
+        });
+        let w = self.w.clone();
+        self.toast_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_secs(if error { 7 } else { 4 }),
+            move || {
+                if let Some(w) = w.upgrade() {
+                    w.global::<Ui>().set_toast_visible(false);
+                }
+            },
+        );
+    }
+
+    fn confirm(
+        &mut self,
+        title: &str,
+        text: &str,
+        ok: &str,
+        danger: bool,
+        action: impl FnOnce(&mut App) + 'static,
+    ) {
+        self.pending = Some(Box::new(action));
+        self.ui(|u| {
+            u.set_confirm_title(ss(title));
+            u.set_confirm_text(ss(text));
+            u.set_confirm_ok_label(ss(ok));
+            u.set_confirm_danger(danger);
+            u.set_confirm_open(true);
+        });
+    }
+
+    // ---- event intake ---------------------------------------------------------
+
+    pub fn tick(&mut self) {
+        let ib = {
+            let mut g = lock(&self.inbox);
+            let sess = g.sess;
+            std::mem::replace(
+                &mut *g,
+                Inbox {
+                    sess,
+                    ..Default::default()
+                },
+            )
+        };
+        if !ib.values.is_empty() {
+            for (k, v) in ib.values {
+                self.values.insert(k, v);
+            }
+            self.dirty = true;
+        }
+        if let Some(c) = ib.conn {
+            self.on_conn(c);
+        }
+        if !ib.toasts.is_empty() {
+            let err = ib.toasts.iter().any(|t| t.1);
+            let n = ib.toasts.len();
+            let mut msg: Vec<String> = ib.toasts.into_iter().rev().take(3).map(|t| t.0).collect();
+            msg.reverse();
+            if n > 3 {
+                msg.insert(0, format!("({} more messages)", n - 3));
+            }
+            self.toast(msg.join("\n"), err);
+        }
+        if ib.synced {
+            if self.syncing {
+                self.toast("All settings read from the unit.", false);
+            }
+            self.syncing = false;
+            self.dirty = true;
+        }
+        if !ib.failed.is_empty()
+            && let Some(h) = &self.handle
+        {
+            h.read(&ib.failed);
+        }
+        if let Some(m) = ib.meters {
+            self.meters = m;
+            self.meters_new = true;
+        }
+        if self.dirty {
+            self.dirty = false;
+            self.refresh();
+        }
+        let period = if self.meter_rate > 0 {
+            Duration::from_millis(1000 / self.meter_rate as u64)
+        } else {
+            Duration::MAX
+        };
+        if self.meters_new && self.last_meters.elapsed() >= period.min(Duration::from_secs(3600)) {
+            self.meters_new = false;
+            self.last_meters = Instant::now();
+            self.refresh_meters();
+        }
+    }
+
+    fn on_conn(&mut self, c: ConnectionState) {
+        if c == ConnectionState::Syncing {
+            self.syncing = true;
+        }
+        if c == ConnectionState::Reconnecting && self.conn != ConnectionState::Reconnecting {
+            self.toast("Connection to the unit lost. Reconnecting…", true);
+        }
+        if c == ConnectionState::Connected && self.conn == ConnectionState::Reconnecting {
+            self.toast("Reconnected.", false);
+        }
+        self.conn = c;
+        self.dirty = true;
+    }
+
+    // ---- refresh ------------------------------------------------------------
+
+    fn refresh(&mut self) {
+        self.refresh_status();
+        if self.handle.is_some() {
+            self.refresh_overview();
+            self.refresh_channel();
+            self.refresh_presets();
+            self.refresh_device();
+        }
+    }
+
+    fn refresh_status(&mut self) {
+        let (txt, level) = match (self.handle.is_some(), self.conn) {
+            (false, _) => ("Not connected".to_string(), 2),
+            (true, ConnectionState::Connected) => ("Connected".into(), 0),
+            (true, ConnectionState::Syncing) => ("Reading…".into(), 1),
+            (true, ConnectionState::Connecting) => ("Connecting…".into(), 1),
+            (true, ConnectionState::Reconnecting) => ("Reconnecting…".into(), 1),
+            (true, ConnectionState::Closed) => ("Disconnected".into(), 2),
+        };
+        let title = match &self.handle {
+            Some(h) => {
+                let name = self
+                    .text(&Self::gk(&model::UNIT_NAME))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let name = if name.is_empty() {
+                    "Unit".to_string()
+                } else {
+                    name
+                };
+                format!("{name} · {}", h.addr().ip())
+            }
+            None => "dspctl".into(),
+        };
+        let ro = self.effective_read_only();
+        let installer = self.installer;
+        let rate = self.meter_rate;
+        let connected = self.handle.is_some();
+        let sync = if self.syncing || self.conn == ConnectionState::Syncing {
+            "Reading settings from the unit…"
+        } else {
+            ""
+        };
+        self.ui(|u| {
+            u.set_conn_text(ss(&txt));
+            u.set_conn_level(level);
+            u.set_unit_title(ss(&title));
+            u.set_read_only(ro);
+            u.set_installer(installer);
+            u.set_meter_rate(rate);
+            u.set_connected(connected);
+            u.set_sync_text(ss(sync));
+        });
+    }
+
+    fn strip(&self, ch: u8) -> Strip {
+        let out = ch >= OUTPUT_BASE;
+        let pair = if out {
+            format!("Link {}+{}", ch - OUTPUT_BASE + 1, ch - OUTPUT_BASE + 2)
+        } else {
+            format!("Link {}+{}", ch + 1, ch + 2)
+        };
+        let mut link = self.pv(Self::link_key(ch), Some("Link"));
+        link.label = ss(&pair);
+        Strip {
+            ch: i32::from(ch),
+            title: ss(ch_label(ch).to_uppercase()),
+            name: self.pv(Self::ck(&model::NAME, ch, 0), Some("Name")),
+            source: if out {
+                PV::default()
+            } else {
+                self.pv(Self::ck(&model::INPUT_SELECT, ch, 0), Some("Source"))
+            },
+            gain: self.pv(Self::ck(&model::GAIN, ch, 0), Some("Gain")),
+            mute: self.pv(Self::ck(&model::MUTE, ch, 0), Some("Mute")),
+            invert: self.pv(Self::ck(&model::INVERT, ch, 0), Some("Polarity")),
+            link,
+            has_source: !out,
+            has_link: ch.is_multiple_of(2),
+        }
+    }
+
+    fn refresh_overview(&mut self) {
+        let model = self.model();
+        let ins: Vec<Strip> = model.input_channels().map(|c| self.strip(c)).collect();
+        let outs: Vec<Strip> = model.output_channels().map(|c| self.strip(c)).collect();
+        sync(&self.m.inputs, ins);
+        sync(&self.m.outputs, outs);
+        // Routing matrix: rows = outputs, columns = inputs.
+        sync(
+            &self.m.mixer_cols,
+            model
+                .input_channels()
+                .map(|c| ss(self.channel_name(c)))
+                .collect(),
+        );
+        let mut rows = Vec::new();
+        for (r, out) in model.output_channels().enumerate() {
+            let cells: Vec<PV> = model
+                .input_channels()
+                .map(|i| self.pv(Self::ck(&model::MIXER, out, i), None))
+                .collect();
+            let inner = &self.m.mixer_rows[r];
+            sync(inner, cells);
+            rows.push(MixRow {
+                label: ss(self.channel_name(out)),
+                cells: inner.clone().into(),
+            });
+        }
+        sync(&self.m.mixer, rows);
+
+        let pnum = self.int(&Self::gk(&model::PRESET_NUMBER));
+        let pname = self
+            .text(&Self::gk(&model::PRESET_NAME))
+            .map(|s| s.trim().to_string());
+        let ptxt = match (pnum, pname) {
+            (Some(n), Some(name)) if !name.is_empty() => format!("{n} · {name}"),
+            (Some(n), _) => {
+                let slot = self
+                    .text(&Key::new(
+                        StructId::PRESET_GLOBAL,
+                        MemberId::SHORT_NAME,
+                        n as u8,
+                        0,
+                    ))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if slot.is_empty() {
+                    format!("{n}")
+                } else {
+                    format!("{n} · {slot}")
+                }
+            }
+            _ => "—".into(),
+        };
+        let st = self.status_bits();
+        let standby = st.is_some_and(|s| s & status::STANDBY != 0);
+        let changed = st.is_some_and(|s| s & status::PRESET_CHANGED != 0);
+        self.ui(|u| {
+            u.set_preset_text(ss(&ptxt));
+            u.set_standby(standby);
+            u.set_preset_changed(changed);
+        });
+    }
+
+    fn refresh_meters(&mut self) {
+        let m = &self.meters;
+        let mk = |vu: Option<&i8>, gr: Option<&i8>, on: bool| -> MeterV {
+            if !on {
+                return MeterV {
+                    text: ss("—"),
+                    ..Default::default()
+                };
+            }
+            let db = vu.copied().map(f32::from).unwrap_or(-48.0);
+            let g = gr.copied().map(f32::from).unwrap_or(0.0).max(0.0);
+            MeterV {
+                vu: ((db + 48.0) / 60.0).clamp(0.0, 1.0),
+                gr: (g / 24.0).clamp(0.0, 1.0),
+                text: ss(if db <= -48.0 {
+                    "-∞".to_string()
+                } else {
+                    format!("{db:+.0} dB")
+                }),
+                gr_text: ss(if g >= 1.0 {
+                    format!("GR {g:.0}")
+                } else {
+                    String::new()
+                }),
+                level: if db >= 10.0 {
+                    2
+                } else if db > 0.0 {
+                    1
+                } else {
+                    0
+                },
+            }
+        };
+        let on = self.meter_rate > 0 && self.live();
+        let model = self.model();
+        let ins: Vec<MeterV> = (0..model.inputs as usize)
+            .map(|i| mk(m.vu_in.get(i), m.gr_in.get(i), on))
+            .collect();
+        let outs: Vec<MeterV> = (0..model.outputs as usize)
+            .map(|i| mk(m.vu_out.get(i), m.gr_out.get(i), on))
+            .collect();
+        sync(&self.m.meters_in, ins);
+        sync(&self.m.meters_out, outs);
+        let (t, lvl) = match m.temperature {
+            Some(t) => (
+                format!("{t} °C"),
+                if t >= 75 {
+                    2
+                } else if t >= 60 {
+                    1
+                } else {
+                    0
+                },
+            ),
+            None => ("— °C".into(), 0),
+        };
+        self.ui(|u| {
+            u.set_temperature(ss(&t));
+            u.set_temp_level(lvl);
+        });
+    }
+
+    fn channel_curve(&self, ch: u8) -> curves::Channel {
+        let model = self.model();
+        let bands = (0..model.peq_bands(ch))
+            .map(|b| Band {
+                kind: self.raw_or_default(&Self::ck(&model::PEQ_TYPE, ch, b)) as u8,
+                freq: self.raw_or_default(&Self::ck(&model::PEQ_FREQ, ch, b)) as f64,
+                q: self.raw_or_default(&Self::ck(&model::PEQ_Q, ch, b)) as f64 / 10.0,
+                gain_db: self.raw_or_default(&Self::ck(&model::PEQ_GAIN, ch, b)) as f64 / 100.0,
+                on: self.raw_or_default(&Self::ck(&model::PEQ_ON, ch, b)) != 0,
+            })
+            .collect();
+        let xo = |hp: bool| {
+            let (f, t, o) = if hp {
+                (&model::HPF_FREQ, &model::HPF_TYPE_IN, &model::HPF_ON)
+            } else {
+                (&model::LPF_FREQ, &model::LPF_TYPE_IN, &model::LPF_ON)
+            };
+            Some(Xover {
+                high_pass: hp,
+                code: self.raw_or_default(&Self::ck(t, ch, 0)) as u8,
+                freq: self.raw_or_default(&Self::ck(f, ch, 0)) as f64,
+                on: self.raw_or_default(&Self::ck(o, ch, 0)) != 0,
+            })
+        };
+        curves::Channel {
+            bands,
+            hpf: xo(true),
+            lpf: xo(false),
+        }
+    }
+
+    fn band_pos(&self, b: &Band) -> (f64, f64) {
+        let g = if curves::type_has_gain(b.kind) {
+            b.gain_db
+        } else {
+            0.0
+        };
+        (curves::freq_to_frac(b.freq), self.view.db_to_frac(g))
+    }
+
+    fn refresh_channel(&mut self) {
+        let model = self.model();
+        let ch = self.channel_at(self.sel_ch);
+        let out = ch >= OUTPUT_BASE;
+        sync(
+            &self.m.channel_tabs,
+            model.channels().map(|c| ss(ch_label(c))).collect(),
+        );
+        let k = |d: &ParamDef, i: u8| Self::ck(d, ch, i);
+
+        let mut basic = vec![self.pv(k(&model::NAME, 0), Some("Name"))];
+        if !out {
+            basic.push(self.pv(k(&model::INPUT_SELECT, 0), Some("Source")));
+        }
+        basic.push(self.pv(k(&model::GAIN, 0), Some("Gain")));
+        basic.push(self.pv(k(&model::MUTE, 0), Some("Mute")));
+        basic.push(self.pv(k(&model::INVERT, 0), Some("Polarity invert")));
+        basic.push(self.pv(
+            k(&model::DELAY_IN, 0),
+            Some(if out { "Speaker delay" } else { "Delay" }),
+        ));
+        let delay_ms = self.raw_or_default(&k(&model::DELAY_IN, 0)) as f64 / 1000.0;
+        let mut hint = format!(
+            "Delay {delay_ms:.2} ms ≈ {} at 343 m/s (type e.g. \"120cm\" or \"4ft\" to enter a distance).",
+            params::ms_to_distance_hint(delay_ms)
+        );
+        if out {
+            basic.push(self.pv(k(&model::ALIGN_DELAY, 0), Some("Alignment delay")));
+            let cm = self.raw_or_default(&k(&model::ALIGN_DELAY, 0)) as f64;
+            hint.push_str(&format!(
+                " Alignment {cm:.0} cm ≈ {:.2} ms.",
+                cm / 100.0 / params::SPEED_OF_SOUND * 1000.0
+            ));
+        }
+        sync(&self.m.ch_basic, basic);
+
+        sync(
+            &self.m.ch_hpf,
+            vec![
+                self.pv(k(&model::HPF_FREQ, 0), Some("Frequency")),
+                self.pv(k(&model::HPF_TYPE_IN, 0), Some("Slope")),
+                self.pv(k(&model::HPF_ON, 0), Some("On")),
+            ],
+        );
+        sync(
+            &self.m.ch_lpf,
+            vec![
+                self.pv(k(&model::LPF_FREQ, 0), Some("Frequency")),
+                self.pv(k(&model::LPF_TYPE_IN, 0), Some("Slope")),
+                self.pv(k(&model::LPF_ON, 0), Some("On")),
+            ],
+        );
+        sync(
+            &self.m.ch_limiter,
+            vec![
+                self.pv(k(&model::LIM_THRESHOLD_IN, 0), Some("Threshold")),
+                self.pv(k(&model::LIM_RELEASE, 0), Some("Release")),
+                self.pv(k(&model::LIM_ATTACK, 0), Some("Attack")),
+            ],
+        );
+        let lim_note = if out {
+            "Output limiter is capped at +12.6 dB, the factory amp-protection ceiling. dspctl never writes a higher value."
+        } else {
+            "At +24 dB the input limiter is off."
+        };
+        sync(
+            &self.m.ch_comp,
+            vec![
+                self.pv(k(&model::COMP_GAIN, 0), Some("Make-up gain")),
+                self.pv(k(&model::COMP_RATIO, 0), Some("Ratio")),
+                self.pv(k(&model::LIM_ATTACK, 0), Some("Attack (= limiter)")),
+                self.pv(k(&model::COMP_RELEASE, 0), Some("Release")),
+                self.pv(k(&model::COMP_HOLD, 0), Some("Hold")),
+            ],
+        );
+        let mut groups = Vec::new();
+        for n in 0..model.blc_bands {
+            let fi = Model::BLC_PEQ_BASE + n;
+            let ci = 1 + n;
+            let ps = vec![
+                self.pv(k(&model::BLC_TYPE, fi), Some("Filter")),
+                self.pv(k(&model::BLC_FREQ, fi), Some("Frequency")),
+                self.pv(k(&model::BLC_Q, fi), Some("Q")),
+                self.pv(k(&model::BLC_ON, fi), Some("Enable")),
+                self.pv(k(&model::BLC_THRESHOLD, ci), Some("Threshold")),
+                self.pv(k(&model::BLC_RATIO, ci), Some("Ratio")),
+                self.pv(k(&model::BLC_ATTACK, ci), Some("Attack")),
+                self.pv(k(&model::BLC_RELEASE, ci), Some("Release")),
+            ];
+            let inner = &self.m.blc_inner[n as usize];
+            sync(inner, ps);
+            groups.push(PVGroup {
+                title: ss(format!("Band {}", n + 1)),
+                params: inner.clone().into(),
+            });
+        }
+        sync(&self.m.ch_blc, groups);
+
+        // PEQ bands and curves.
+        let curve = self.channel_curve(ch);
+        let nb = model.peq_bands(ch) as usize;
+        if self.sel_band >= nb {
+            self.sel_band = 0;
+        }
+        let mut rows = Vec::new();
+        for (b, band) in curve.bands.iter().enumerate() {
+            let bi = b as u8;
+            let (x, y) = self.band_pos(band);
+            let mut gain = self.pv(k(&model::PEQ_GAIN, bi), Some("Gain"));
+            if !curves::type_has_gain(band.kind) {
+                gain.enabled = false;
+            }
+            rows.push(BandRow {
+                index: b as i32,
+                label: ss((b + 1).to_string()),
+                r#type: self.pv(k(&model::PEQ_TYPE, bi), Some("Type")),
+                freq: self.pv(k(&model::PEQ_FREQ, bi), Some("Frequency")),
+                q: self.pv(k(&model::PEQ_Q, bi), Some("Q")),
+                gain,
+                on: self.pv(k(&model::PEQ_ON, bi), Some("On")),
+                x: x as f32,
+                y: y as f32,
+                active: band.on,
+                color: band_color(b),
+            });
+        }
+        let sel = rows.get(self.sel_band).cloned();
+        sync(&self.m.bands, rows);
+        let view = self.view;
+        let pts = 240;
+        let band_paths: Vec<SharedString> = curve
+            .bands
+            .iter()
+            .filter(|b| b.on)
+            .map(|b| ss(view.svg_path(pts, |f| b.mag_db(f))))
+            .collect();
+        sync(&self.m.curve_bands, band_paths);
+        let total = view.svg_path(pts, |f| curve.total_db(f));
+        let xo_active =
+            curve.hpf.is_some_and(|x| x.active()) || curve.lpf.is_some_and(|x| x.active());
+        let xover = if xo_active {
+            view.svg_path(pts, |f| curve.xover_db(f))
+        } else {
+            String::new()
+        };
+        let sb = curve.bands.get(self.sel_band).copied();
+        let sel_path = sb
+            .filter(|b| b.on)
+            .map(|b| view.svg_path(pts, |f| b.mag_db(f)))
+            .unwrap_or_default();
+        let (sel_title, sel_hint) = match sb {
+            Some(b) => {
+                let tname = model::PEQ_TYPES
+                    .iter()
+                    .find(|(c, _)| *c == i64::from(b.kind))
+                    .map(|(_, n)| *n)
+                    .unwrap_or("?");
+                let hint = match b.kind {
+                    filter::BELL => format!(
+                        "Bell Q {:.1} on this unit ≈ RBJ Q {:.2} (≈ {:.2} octaves; ALLDSP bells are 1.4× wider than RBJ).",
+                        b.q,
+                        b.q / curves::BELL_Q_FACTOR,
+                        curves::q_to_octaves(b.q / curves::BELL_Q_FACTOR)
+                    ),
+                    filter::LOW_SHELF | filter::HIGH_SHELF => {
+                        format!(
+                            "Shelf: Q sets the slope, {:.1} dB/oct (30 / Q). Q below 3 is raised to 3.",
+                            curves::shelf_slope_db_oct(b.q)
+                        )
+                    }
+                    filter::NOTCH => format!(
+                        "Notch: ALLControl shows this Q ×10 ({:.0}). No gain.",
+                        b.q * 10.0
+                    ),
+                    filter::HIGH_PASS | filter::LOW_PASS => format!(
+                        "2nd-order filter: ALLControl shows this Q ÷10 ({:.2}). No gain.",
+                        b.q / 10.0
+                    ),
+                    filter::ALLPASS => "All-pass: phase only, flat magnitude. No gain.".into(),
+                    _ => String::new(),
+                };
+                (
+                    format!(
+                        "BAND {} · {}{}",
+                        self.sel_band + 1,
+                        tname.to_uppercase(),
+                        if b.on { "" } else { " (off)" }
+                    ),
+                    hint,
+                )
+            }
+            None => (String::new(), String::new()),
+        };
+        let selp = sel
+            .map(|r| vec![r.r#type, r.freq, r.q, r.gain, r.on])
+            .unwrap_or_default();
+        sync(&self.m.sel_band_params, selp);
+
+        // Link and copy targets.
+        let lk = Self::link_key(ch);
+        let partner = ch ^ 1;
+        let mut link = self.pv(lk, Some("Link"));
+        link.label = ss("Link");
+        let linked = self.int(&lk) == Some(1);
+        let link_text = format!(
+            "Pair {} + {}: {}",
+            ch_label(ch & !1),
+            ch_label((ch & !1) + 1),
+            if linked {
+                format!("linked, edits also apply to {}.", ch_label(partner))
+            } else {
+                "not linked.".into()
+            }
+        );
+        self.copy_targets = model
+            .channels()
+            .filter(|&c| c != ch && (c >= OUTPUT_BASE) == out)
+            .collect();
+        sync(
+            &self.m.copy_targets,
+            self.copy_targets.iter().map(|&c| ss(ch_label(c))).collect(),
+        );
+
+        let title = format!("{} · {}", ch_label(ch), self.channel_name(ch));
+        let speaker_locked = out && !self.installer;
+        let sel_band = self.sel_band as i32;
+        let sel_ch = self.sel_ch as i32;
+        self.ui(|u| {
+            u.set_sel_ch(sel_ch);
+            u.set_ch_output(out);
+            u.set_ch_title(ss(&title));
+            u.set_delay_hint(ss(&hint));
+            u.set_limiter_note(ss(lim_note));
+            u.set_sel_band(sel_band);
+            u.set_sel_band_title(ss(&sel_title));
+            u.set_sel_band_hint(ss(&sel_hint));
+            u.set_curve_total(ss(&total));
+            u.set_curve_xover(ss(&xover));
+            u.set_curve_sel(ss(&sel_path));
+            u.set_ch_link(link);
+            u.set_link_text(ss(&link_text));
+            u.set_speaker_locked(speaker_locked);
+        });
+    }
+
+    fn preset_slot_name(&self, n: u8) -> String {
+        self.text(&Key::new(
+            StructId::PRESET_GLOBAL,
+            MemberId::SHORT_NAME,
+            n,
+            0,
+        ))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+    }
+
+    fn slot_empty(name: &str) -> bool {
+        name.is_empty()
+            || name.eq_ignore_ascii_case("empty")
+            || name.eq_ignore_ascii_case("empty preset")
+    }
+
+    fn startup_raw(&self) -> Option<i64> {
+        self.int(&Self::gk(&model::STARTUP_PRESET))
+    }
+
+    fn readonly_presets(&self) -> u8 {
+        self.startup_raw()
+            .map(|v| ((v >> 8) & 0xff) as u8)
+            .unwrap_or(0)
+    }
+
+    fn refresh_presets(&mut self) {
+        let model = self.model();
+        let cur = self.int(&Self::gk(&model::PRESET_NUMBER)).unwrap_or(-1);
+        let startup = self.startup_raw().map(|v| v & 0xff);
+        let ro = self.readonly_presets();
+        let rows: Vec<PresetRow> = (1..=model.presets)
+            .map(|n| {
+                let name = self.preset_slot_name(n);
+                PresetRow {
+                    n: i32::from(n),
+                    empty: Self::slot_empty(&name),
+                    name: ss(&name),
+                    current: i64::from(n) == cur,
+                    locked: n <= ro,
+                    startup: startup == Some(i64::from(n)),
+                }
+            })
+            .collect();
+        sync(&self.m.presets, rows);
+
+        let names: Vec<String> = std::iter::once("Last setting".to_string())
+            .chain((1..=model.presets).map(|n| {
+                let nm = self.preset_slot_name(n);
+                if Self::slot_empty(&nm) {
+                    format!("{n} (empty)")
+                } else {
+                    format!("{n} · {nm}")
+                }
+            }))
+            .collect();
+        if names != self.startup_names {
+            self.startup_opts =
+                ModelRc::new(VecModel::from(names.iter().map(ss).collect::<Vec<_>>()));
+            self.startup_names = names;
+        }
+        let (idx, text) = match startup {
+            Some(STARTUP_LAST) => (0.0, "Last setting".to_string()),
+            Some(n) => (
+                n as f32,
+                self.startup_names
+                    .get(n as usize)
+                    .cloned()
+                    .unwrap_or(format!("{n}")),
+            ),
+            None => (-1.0, String::new()),
+        };
+        let pv = PV {
+            id: ID_STARTUP,
+            label: ss("Startup preset"),
+            kind: 2,
+            value: idx,
+            frac: 0.0,
+            text: ss(text),
+            options: self.startup_opts.clone(),
+            enabled: self.live() && !self.effective_read_only(),
+            known: startup.is_some(),
+            note: ss(""),
+        };
+        let info = if ro > 0 {
+            format!("Slots 1–{ro} are read-only (factory); storing there needs Developer level.")
+        } else {
+            String::new()
+        };
+        self.ui(|u| {
+            u.set_startup_pv(pv);
+            u.set_preset_info(ss(&info));
+        });
+    }
+
+    fn refresh_device(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        let a = h.announcement();
+        let gi = |d: &ParamDef| self.int(&Self::gk(d));
+        let gt = |d: &ParamDef| self.text(&Self::gk(d)).map(|s| s.trim().to_string());
+        let mut info = vec![
+            KV {
+                k: ss("Model"),
+                v: ss(self.model().name),
+            },
+            KV {
+                k: ss("Model name"),
+                v: ss(gt(&model::MODEL_NAME).unwrap_or_else(|| "—".into())),
+            },
+            KV {
+                k: ss("Firmware"),
+                v: ss(gi(&model::SW_VERSION)
+                    .map(params::sw_version)
+                    .unwrap_or_else(|| "—".into())),
+            },
+            KV {
+                k: ss("Build"),
+                v: ss(gi(&model::BUILD_NUMBER)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "—".into())),
+            },
+            KV {
+                k: ss("Model firmware"),
+                v: ss(gi(&model::MODEL_FIRMWARE)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "—".into())),
+            },
+            KV {
+                k: ss("Address"),
+                v: ss(h.addr().to_string()),
+            },
+            KV {
+                k: ss("MAC"),
+                v: ss(&a.mac),
+            },
+            KV {
+                k: ss("Serial"),
+                v: ss(a.serial.to_string()),
+            },
+            KV {
+                k: ss("Hardware"),
+                v: ss(format!(
+                    "{}.{}.{}",
+                    a.hw_version[0], a.hw_version[1], a.hw_version[2]
+                )),
+            },
+            KV {
+                k: ss("Skin"),
+                v: ss(format!(
+                    "{}.{}.{}{}",
+                    a.skin[0],
+                    a.skin[1],
+                    a.skin[2],
+                    if a.mk2 { " (MK2)" } else { "" }
+                )),
+            },
+        ];
+        if let Some(t) = self.meters.temperature {
+            info.push(KV {
+                k: ss("Temperature"),
+                v: ss(format!("{t} °C")),
+            });
+        }
+        sync(&self.m.info, info);
+
+        let st = self.status_bits();
+        let flags: Vec<Flag> = [
+            (status::INIT_RUNNING, "Init running", false),
+            (status::MEMORY_TEST_FAILED, "Memory test failed", true),
+            (status::STANDBY, "Standby", false),
+            (status::CODEC_FAILED, "Codec failed", true),
+            (status::DSP_NOT_SYNCED, "DSP not synced", true),
+            (status::PROTECT, "Protect", true),
+            (status::DIM_DISPLAY, "Display dimmed", false),
+            (status::DISABLE_DISPLAY, "Display off", false),
+            (status::USER_CONFIG, "User config", false),
+            (status::PRESET_CHANGED, "Preset changed (unsaved)", false),
+            (status::AES_BACKUP, "AES/analog backup active", false),
+            (status::TELNET_ENABLED, "Telnet enabled", false),
+            (
+                status::LOCK_FRONT_PANEL_KEYS,
+                "Front-panel keys locked",
+                false,
+            ),
+        ]
+        .into_iter()
+        .map(|(bit, label, bad)| Flag {
+            label: ss(label),
+            on: st.is_some_and(|s| s & bit != 0),
+            bad,
+        })
+        .collect();
+        sync(&self.m.status_flags, flags);
+
+        let rights = gi(&model::ACCESS_RIGHTS).map(|v| v as u32);
+        let rflags: Vec<Flag> = [
+            (access::IN_CHANNEL, "Input channels"),
+            (access::OUT_CHANNEL, "Output channels"),
+            (access::LOAD_PRESET, "Load preset"),
+            (access::SAVE_PRESET, "Save preset"),
+            (access::FRONT_PANEL_ENABLED, "Front panel"),
+            (access::UNIT_NAME, "Unit name"),
+            (access::UNIT_CONFIGURATION, "Unit configuration"),
+            (access::LOAD_EMPTY_PRESET, "Load empty preset"),
+            (access::ADMIN_ACCESS_RIGHTS, "Admin rights"),
+            (access::DEVELOPER_ACCESS_RIGHTS, "Developer rights"),
+            (access::SHOW_FULL_SKIN, "Full skin"),
+        ]
+        .into_iter()
+        .map(|(bit, label)| Flag {
+            label: ss(label),
+            on: rights.is_some_and(|r| r & bit != 0),
+            bad: false,
+        })
+        .collect();
+        sync(&self.m.rights, rflags);
+
+        let level = gi(&model::CURRENT_USER);
+        let lt = match level {
+            Some(l) => {
+                let mut s = format!("{} ({l})", user::name(l as u32));
+                if l > i64::from(user::ADMIN) {
+                    s.push_str(". The vendor app only allows the main panel at this level; log in as Admin if the unit refuses edits.");
+                }
+                s
+            }
+            None => "—".into(),
+        };
+
+        let panel: Vec<PV> = PANEL_BITS
+            .iter()
+            .enumerate()
+            .map(|(i, (bit, label))| PV {
+                id: ID_PANEL_BASE - i as i32,
+                label: ss(*label),
+                kind: 1,
+                value: if st.is_some_and(|s| s & bit != 0) {
+                    1.0
+                } else {
+                    0.0
+                },
+                text: ss(""),
+                enabled: self.live() && !self.effective_read_only() && st.is_some(),
+                known: st.is_some(),
+                ..Default::default()
+            })
+            .collect();
+        sync(&self.m.panel_toggles, panel);
+
+        let ip = gi(&model::IP);
+        let mask = gi(&model::SUBNET);
+        let net_text = match (ip, mask) {
+            (Some(0), Some(0)) => "Current: DHCP".to_string(),
+            (Some(i), Some(m)) => format!("Current: {} / {}", params::ipv4(i), params::ipv4(m)),
+            _ => "Current: —".into(),
+        };
+        let push = (ip.unwrap_or(-1), mask.unwrap_or(-1));
+        let push_net = push != self.net_pushed && ip.is_some();
+        if push_net {
+            self.net_pushed = push;
+        }
+        let name_pv = self.pv(Self::gk(&model::UNIT_NAME), Some("Unit name"));
+        let sd_pv = self.pv(Self::gk(&model::STANDBY_DELAY), Some("Auto standby"));
+        self.ui(|u| {
+            u.set_user_level(ss(&lt));
+            u.set_unit_name_pv(name_pv);
+            u.set_standby_delay_pv(sd_pv);
+            u.set_net_text(ss(&net_text));
+            if push_net {
+                let (i, m) = (ip.unwrap_or(0), mask.unwrap_or(0));
+                u.set_net_dhcp(i == 0 && m == 0);
+                u.set_net_ip(ss(if i == 0 {
+                    String::new()
+                } else {
+                    params::ipv4(i).to_string()
+                }));
+                u.set_net_mask(ss(if m == 0 {
+                    "255.255.255.0".to_string()
+                } else {
+                    params::ipv4(m).to_string()
+                }));
+            }
+        });
+    }
+
+    // ---- writes ---------------------------------------------------------------
+
+    /// Queue a validated write. `linked` mirrors it to a linked partner.
+    fn write(&mut self, key: Key, value: Value, linked: bool) -> bool {
+        let Some(h) = self.handle.clone() else {
+            return false;
+        };
+        if self.effective_read_only() {
+            self.toast("Read-only mode: nothing was written.", true);
+            return false;
+        }
+        let r = if linked {
+            h.set_linked(key, value.clone())
+        } else {
+            h.set(key, value.clone())
+        };
+        match r {
+            Ok(()) => {
+                self.values.insert(key, value.clone());
+                if linked
+                    && key.struct_id != StructId::MUTE
+                    && self.int(&Self::link_key(key.channel)) == Some(1)
+                {
+                    let pk = Key {
+                        channel: key.channel ^ 1,
+                        ..key
+                    };
+                    if self.reg.def(&pk).is_some() && Self::mirrors(&key) {
+                        self.values.insert(pk, value);
+                    }
+                }
+                self.dirty = true;
+                true
+            }
+            Err(e) => {
+                let d = self.describe(&key);
+                self.toast(format!("{d}: {e}"), true);
+                false
+            }
+        }
+    }
+
+    /// Whether a key is mirrored to the linked partner (vendor U15 rules).
+    fn mirrors(k: &Key) -> bool {
+        !matches!(
+            k.struct_id,
+            StructId::LINK
+                | StructId::CHANNEL
+                | StructId::GLOBAL
+                | StructId::PRESET_GLOBAL
+                | StructId::MIXER
+                | StructId::COMMAND
+                | StructId::MUTE
+                | StructId::UI_CONTROL
+        )
+    }
+
+    /// A user edit of a key: validation, link mirroring and the vendor's
+    /// coupled writes.
+    fn edit(&mut self, key: Key, raw: i64) {
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        if !self.can_edit(&key, def) {
+            if layer_of(&key, def) == Layer::Speaker && !self.installer {
+                self.toast(
+                    "Speaker-layer setting: enable installer mode in Settings to change it.",
+                    true,
+                );
+            }
+            return;
+        }
+        if key.struct_id == StructId::LINK {
+            self.link_flow(key, raw != 0);
+            return;
+        }
+        if self.int(&key) == Some(raw) {
+            return;
+        }
+        if !self.write(key, Value::Int(raw), true) {
+            return;
+        }
+        let ch = key.channel;
+        if key.struct_id == StructId::PEQ && key.index < Model::BLC_PEQ_BASE {
+            let kind = self.raw_or_default(&Self::ck(&model::PEQ_TYPE, ch, key.index)) as u8;
+            if key.member_id == MemberId::GAIN && curves::type_has_gain(kind) {
+                let on = Self::ck(&model::PEQ_ON, ch, key.index);
+                let want = i64::from(raw != 0);
+                if self.int(&on) != Some(want) {
+                    self.write(on, Value::Int(want), true);
+                }
+            }
+            if key.member_id == MemberId::TYPE
+                && matches!(raw as u8, filter::LOW_SHELF | filter::HIGH_SHELF)
+            {
+                let q = Self::ck(&model::PEQ_Q, ch, key.index);
+                if self.raw_or_default(&q) < 30 {
+                    self.write(q, Value::Int(30), true);
+                }
+            }
+        }
+        if key.member_id == MemberId::FREQ && matches!(key.struct_id, StructId::HPF | StructId::LPF)
+        {
+            // Vendor: ON follows whether the frequency is inside its range.
+            let (min, max) = match def.kind {
+                Kind::Number { min, max, .. } => (min, max),
+                _ => (0, 0),
+            };
+            let on_def = if key.struct_id == StructId::HPF {
+                &model::HPF_ON
+            } else {
+                &model::LPF_ON
+            };
+            let on = Self::ck(on_def, ch, 0);
+            let want = i64::from(raw > min && raw < max);
+            if self.int(&on) != Some(want) {
+                self.write(on, Value::Int(want), true);
+            }
+        }
+    }
+
+    fn set_frac(&mut self, id: i32, f: f32) {
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        self.edit(key, params::raw_of_frac(def, f64::from(f)));
+    }
+
+    fn nudge(&mut self, id: i32, dir: i32) {
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        let Some(cur) = self.int(&key) else { return };
+        self.edit(key, params::nudge(def, cur, dir));
+    }
+
+    fn toggle(&mut self, id: i32) {
+        if id <= ID_PANEL_BASE && id > ID_PANEL_BASE - PANEL_BITS.len() as i32 {
+            self.panel_toggle((ID_PANEL_BASE - id) as usize);
+            return;
+        }
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(cur) = self.int(&key) else { return };
+        if key.struct_id == StructId::MIXER {
+            self.edit(key, if cur > -4800 { -4800 } else { 0 });
+        } else {
+            self.edit(key, i64::from(cur == 0));
+        }
+    }
+
+    fn choose(&mut self, id: i32, idx: i32) {
+        if id == ID_STARTUP {
+            let Some(cur) = self.startup_raw() else {
+                return;
+            };
+            let slot = if idx == 0 {
+                STARTUP_LAST
+            } else {
+                i64::from(idx)
+            };
+            let raw = (cur & !0xff) | slot;
+            if raw != cur {
+                self.write(Self::gk(&model::STARTUP_PRESET), Value::Int(raw), false);
+            }
+            return;
+        }
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        if let Some((v, _)) = params::options(def).get(idx.max(0) as usize) {
+            self.edit(key, *v);
+        }
+    }
+
+    fn entry_commit(&mut self, id: i32, s: String) {
+        if id <= ID_STORE_BASE {
+            self.store_named((ID_STORE_BASE - id) as u8, s);
+            return;
+        }
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        match def.kind {
+            Kind::Text(n) => {
+                if !self.can_edit(&key, def) {
+                    return;
+                }
+                let t: String = s
+                    .trim()
+                    .chars()
+                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
+                    .take(n)
+                    .collect();
+                if s.trim().chars().count() > n || t.chars().count() != s.trim().chars().count() {
+                    self.toast(
+                        format!("Names are limited to {n} plain ASCII characters; stored \"{t}\"."),
+                        false,
+                    );
+                }
+                if self.text(&key) != Some(t.as_str()) {
+                    self.write(key, Value::Str(t), false);
+                }
+            }
+            Kind::Number { .. } => match params::parse_entry(def, &s) {
+                Ok(raw) => self.edit(key, raw),
+                Err(e) => self.toast(e, true),
+            },
+            _ => {}
+        }
+    }
+
+    fn link_flow(&mut self, key: Key, on: bool) {
+        let a = key.channel;
+        let b = a + 1;
+        if !on {
+            self.write(key, Value::Int(0), false);
+            return;
+        }
+        let (na, nb) = (ch_label(a), ch_label(b));
+        let text = format!(
+            "{nb} will get all processing settings of {na} (gain, EQ, crossover, dynamics, limiter, delay, polarity). From then on, edits on either channel apply to both. Names, routing and mute stay separate."
+        );
+        self.confirm(
+            &format!("Link {na} + {nb}?"),
+            &text,
+            "Link and copy",
+            false,
+            move |app| {
+                if app.write(key, Value::Int(1), false) {
+                    let (n, skipped) = app.copy_params(a, b, true);
+                    app.toast(
+                        format!(
+                            "Linked. Copied {n} settings from {na} to {nb}{}.",
+                            skipped_note(skipped)
+                        ),
+                        false,
+                    );
+                }
+            },
+        );
+    }
+
+    /// Copy per-channel DSP settings. Link copies follow the mirror rules.
+    fn copy_params(&mut self, src: u8, dst: u8, for_link: bool) -> (usize, usize) {
+        let model = self.model();
+        let Some(h) = self.handle.clone() else {
+            return (0, 0);
+        };
+        let (mut n, mut skipped) = (0, 0);
+        for p in model.channel_params(src) {
+            let s = p.key.struct_id;
+            let copyable = matches!(
+                s,
+                StructId::GAIN
+                    | StructId::DELAY
+                    | StructId::LPF
+                    | StructId::HPF
+                    | StructId::PEQ
+                    | StructId::LIMITER
+                    | StructId::MUTE
+                    | StructId::INVERT
+                    | StructId::COMPRESSOR
+                    | StructId::PRESET_GLOBAL
+            );
+            if !copyable || (for_link && !Self::mirrors(&p.key)) {
+                continue;
+            }
+            let dk = Key {
+                channel: dst,
+                ..p.key
+            };
+            let Some(def) = self.reg.def(&dk) else {
+                continue;
+            };
+            let Some(v) = self.values.get(&p.key).cloned() else {
+                skipped += 1;
+                continue;
+            };
+            if layer_of(&dk, def) == Layer::Speaker && !self.installer {
+                skipped += 1;
+                continue;
+            }
+            if self.values.get(&dk) == Some(&v) {
+                continue;
+            }
+            match h.set(dk, v.clone()) {
+                Ok(()) => {
+                    self.values.insert(dk, v);
+                    n += 1;
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        self.dirty = true;
+        (n, skipped)
+    }
+
+    fn copy_channel_ask(&mut self, i: i32) {
+        let src = self.channel_at(self.sel_ch);
+        let Some(&dst) = self.copy_targets.get(i.max(0) as usize) else {
+            return;
+        };
+        if !self.live() || self.effective_read_only() {
+            return;
+        }
+        let (ns, nd) = (ch_label(src), ch_label(dst));
+        let extra = if dst >= OUTPUT_BASE && !self.installer {
+            " Speaker-layer settings are skipped (installer mode is off)."
+        } else {
+            ""
+        };
+        self.confirm(
+            &format!("Copy {ns} to {nd}?"),
+            &format!("All DSP settings of {nd} (gain, mute, polarity, delay, EQ, crossover, dynamics, limiter) are replaced by those of {ns}. Name, link and routing are kept.{extra}"),
+            "Copy",
+            true,
+            move |app| {
+                let (n, skipped) = app.copy_params(src, dst, false);
+                app.toast(format!("Copied {n} settings from {ns} to {nd}{}.", skipped_note(skipped)), false);
+            },
+        );
+    }
+
+    fn panel_toggle(&mut self, i: usize) {
+        let Some(h) = self.handle.clone() else { return };
+        let Some(st) = self.status_bits() else { return };
+        if self.effective_read_only() {
+            return;
+        }
+        let (bit, label) = PANEL_BITS[i];
+        let on = st & bit == 0;
+        let (set, clear) = if on { (bit, 0) } else { (0, bit) };
+        backend::spawn(
+            async move { h.set_status_bits(set, clear).await },
+            move |r| {
+                with_app(|a| match r {
+                    Ok(()) => a.toast(format!("{label}: {}", if on { "on" } else { "off" }), false),
+                    Err(e) => a.toast(format!("{label}: {e}"), true),
+                })
+            },
+        );
+    }
+
+    // ---- channel editor -------------------------------------------------------
+
+    fn page_changed(&mut self, p: i32) {
+        if p == 3 {
+            self.refresh_backups();
+            self.reread_preset_names();
+        }
+        if p == 1 {
+            self.reread_overview();
+        }
+        if p == 2 {
+            self.reread_channel();
+        }
+        self.dirty = true;
+    }
+
+    /// Re-read the keys of the selected channel (they can change behind our
+    /// back: front panel, other clients).
+    fn reread_channel(&self) {
+        if let Some(h) = &self.handle {
+            let keys: Vec<Key> = self
+                .model()
+                .channel_params(self.channel_at(self.sel_ch))
+                .iter()
+                .map(|p| p.key)
+                .collect();
+            h.read(&keys);
+        }
+    }
+
+    fn reread_overview(&self) {
+        if let Some(h) = &self.handle {
+            let model = self.model();
+            let mut keys = Vec::new();
+            for ch in model.channels() {
+                for p in model.channel_params(ch) {
+                    if matches!(
+                        p.key.struct_id,
+                        StructId::GAIN
+                            | StructId::MUTE
+                            | StructId::INVERT
+                            | StructId::CHANNEL
+                            | StructId::MIXER
+                            | StructId::LINK
+                            | StructId::GLOBAL
+                    ) {
+                        keys.push(p.key);
+                    }
+                }
+            }
+            keys.extend([
+                Self::gk(&model::PRESET_NUMBER),
+                Self::gk(&model::PRESET_NAME),
+                Self::gk(&model::HW_STATUS),
+            ]);
+            h.read(&keys);
+        }
+    }
+
+    fn select_channel(&mut self, i: i32) {
+        self.sel_ch = (i.max(0) as usize).min(self.model().channels().count() - 1);
+        self.reread_channel();
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    fn select_band(&mut self, i: i32) {
+        self.sel_band = i.max(0) as usize;
+        self.dirty = true;
+    }
+
+    fn nearest_band(&self, x: f64, y: f64, w: f64, h: f64) -> Option<(usize, f64, f64)> {
+        let ch = self.channel_at(self.sel_ch);
+        let curve = self.channel_curve(ch);
+        let mut best: Option<(usize, f64, f64, f64)> = None;
+        for (i, b) in curve.bands.iter().enumerate() {
+            let (bx, by) = self.band_pos(b);
+            let d = (((bx - x) * w).powi(2) + ((by - y) * h).powi(2)).sqrt();
+            // Prefer enabled bands and the selected one on ties.
+            let d = d - if b.on { 2.0 } else { 0.0 } - if i == self.sel_band { 3.0 } else { 0.0 };
+            if d < HANDLE_RADIUS_PX && best.is_none_or(|bb| d < bb.3) {
+                best = Some((i, bx, by, d));
+            }
+        }
+        best.map(|(i, bx, by, _)| (i, bx, by))
+    }
+
+    fn graph_press(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let (x, y) = (f64::from(x), f64::from(y));
+        match self.nearest_band(x, y, f64::from(w), f64::from(h)) {
+            Some((i, bx, by)) => {
+                self.sel_band = i;
+                self.dirty = true;
+                let fk = Self::ck(&model::PEQ_FREQ, self.channel_at(self.sel_ch), i as u8);
+                if self.can_edit(&fk, &model::PEQ_FREQ) {
+                    self.drag = Some((i, bx - x, by - y));
+                } else {
+                    self.drag = None;
+                    if layer_of(&fk, &model::PEQ_FREQ) == Layer::Speaker
+                        && !self.installer
+                        && !self.effective_read_only()
+                    {
+                        self.toast("Output EQ is a speaker-layer setting: enable installer mode in Settings to change it.", true);
+                    }
+                }
+            }
+            None => self.drag = None,
+        }
+    }
+
+    fn graph_drag(&mut self, x: f32, y: f32) {
+        let Some((b, ox, oy)) = self.drag else { return };
+        let ch = self.channel_at(self.sel_ch);
+        let bi = b as u8;
+        let nx = f64::from(x) + ox;
+        let ny = f64::from(y) + oy;
+        let fk = Self::ck(&model::PEQ_FREQ, ch, bi);
+        let freq = params::snap(&model::PEQ_FREQ, curves::frac_to_freq(nx));
+        self.edit(fk, freq);
+        let kind = self.raw_or_default(&Self::ck(&model::PEQ_TYPE, ch, bi)) as u8;
+        if curves::type_has_gain(kind) {
+            let db = self.view.frac_to_db(ny).clamp(-12.0, 12.0);
+            let raw = ((db * 10.0).round() * 10.0) as i64;
+            self.edit(Self::ck(&model::PEQ_GAIN, ch, bi), raw);
+        }
+    }
+
+    fn graph_wheel(&mut self, x: f32, y: f32, w: f32, h: f32, dir: i32) {
+        let b = self
+            .nearest_band(f64::from(x), f64::from(y), f64::from(w), f64::from(h))
+            .map(|r| r.0)
+            .unwrap_or(self.sel_band);
+        self.sel_band = b;
+        let ch = self.channel_at(self.sel_ch);
+        let qk = Self::ck(&model::PEQ_Q, ch, b as u8);
+        if let Some(cur) = self.int(&qk) {
+            self.edit(qk, params::nudge(&model::PEQ_Q, cur, dir));
+        }
+        self.dirty = true;
+    }
+
+    // ---- devices / connection -----------------------------------------------
+
+    fn discover(&mut self) {
+        let mut hosts: Vec<SocketAddr> =
+            vec![SocketAddr::from((Ipv4Addr::LOCALHOST, CONTROL_PORT))];
+        let nets = dspctl_client::local_ipv4_subnets();
+        for (ip, prefix) in &nets {
+            hosts.extend(dspctl_client::subnet_hosts(&format!(
+                "{ip}/{}",
+                (*prefix).max(24)
+            )));
+        }
+        let nets_txt = nets
+            .iter()
+            .map(|(ip, p)| format!("{ip}/{}", (*p).max(24)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.ui(|u| {
+            u.set_scanning(true);
+            u.set_scan_text(ss(format!(
+                "Listening for announcements and probing {}…",
+                if nets_txt.is_empty() {
+                    "localhost".into()
+                } else {
+                    nets_txt
+                }
+            )));
+        });
+        backend::spawn(
+            async move { dspctl_client::discover(&hosts, Duration::from_secs(3)).await },
+            |r| with_app(|a| a.on_discovered(r)),
+        );
+    }
+
+    fn on_discovered(&mut self, r: dspctl_client::Result<Vec<Discovered>>) {
+        let (rows, text) = match r {
+            Ok(list) => {
+                let rows: Vec<UnitRow> = list
+                    .iter()
+                    .map(|d| {
+                        let a = &d.announcement;
+                        UnitRow {
+                            title: ss(match d.model {
+                                Some(m) => m.name.to_string(),
+                                None => format!(
+                                    "Unknown unit (skin {}.{}.{})",
+                                    a.skin[0], a.skin[1], a.skin[2]
+                                ),
+                            }),
+                            detail: ss(format!(
+                                "{} · MAC {} · serial {}{}",
+                                d.addr,
+                                a.mac,
+                                a.serial,
+                                if d.model.is_none() {
+                                    " · not supported by dspctl"
+                                } else {
+                                    ""
+                                }
+                            )),
+                            addr: ss(d.addr.to_string()),
+                            supported: d.model.is_some(),
+                        }
+                    })
+                    .collect();
+                let t = format!("{} unit(s) found.", rows.len());
+                self.discovered = list;
+                (rows, t)
+            }
+            Err(e) => (Vec::new(), format!("Scan failed: {e}")),
+        };
+        sync(&self.m.discovered, rows);
+        self.ui(|u| {
+            u.set_scanning(false);
+            u.set_scan_text(ss(&text));
+        });
+    }
+
+    fn connect_row(&mut self, i: i32) {
+        if let Some(d) = self.discovered.get(i.max(0) as usize).cloned() {
+            self.connect_to(d.addr.to_string(), Some(d.announcement));
+        }
+    }
+
+    pub fn connect_str(&mut self, s: String) {
+        let s = s.trim().to_string();
+        if s.is_empty() {
+            self.toast("Enter an IP address first.", true);
+            return;
+        }
+        self.connect_to(s, None);
+    }
+
+    fn connect_to(&mut self, s: String, ann: Option<Announcement>) {
+        self.disconnect(false);
+        let opts = ConnectOptions {
+            installer_mode: self.installer,
+            read_only: self.read_only,
+            ..Default::default()
+        };
+        let show = s.clone();
+        self.ui(|u| {
+            u.set_connect_error(ss(""));
+            u.set_conn_text(ss(format!("Connecting to {show}…")));
+            u.set_conn_level(1);
+        });
+        backend::spawn(
+            async move {
+                let addr = resolve(&s).await?;
+                dspctl_client::connect(addr, ann, opts).await.map_err(|e| match e {
+                    dspctl_client::Error::Unsupported(skin) => format!(
+                        "Unsupported unit (skin {skin}). dspctl supports the ALLDSP SBD44 + D4 (Sinbosen D4-3500) only. Nothing was written."
+                    ),
+                    e => format!("Cannot connect to {addr}: {e}"),
+                })
+            },
+            |r| with_app(|a| a.on_connected(r)),
+        );
+    }
+
+    fn on_connected(&mut self, r: Result<UnitHandle, String>) {
+        match r {
+            Ok(h) => {
+                let same_unit = self
+                    .target
+                    .as_ref()
+                    .and_then(|t| t.1.as_ref())
+                    .is_some_and(|a| a.mac == h.announcement().mac);
+                if !same_unit {
+                    self.values.clear();
+                    self.meters = Meters::default();
+                }
+                self.sess += 1;
+                {
+                    let mut ib = lock(&self.inbox);
+                    *ib = Inbox {
+                        sess: self.sess,
+                        ..Default::default()
+                    };
+                }
+                let model = h.model();
+                self.reg = Registry::new(model);
+                backend::spawn_pump(&h, self.inbox.clone(), self.sess, move |k| {
+                    match model.param(k) {
+                        Some(p) => format!("{} {}", ch_label(k.channel), p.def.label),
+                        None => k.to_string(),
+                    }
+                });
+                self.conn = h.connection_state();
+                self.syncing = true;
+                h.read_all(true);
+                h.want_meters(self.meter_rate > 0);
+                if h.is_read_only() && !self.read_only {
+                    self.toast("The unit did not report its model firmware: connected read-only for safety.", true);
+                } else {
+                    self.toast(
+                        format!("Connected to {}. Reading settings…", h.addr()),
+                        false,
+                    );
+                }
+                self.target = Some((h.addr(), Some(h.announcement().clone())));
+                self.handle = Some(h);
+                let page = self.ui(|u| u.get_page()).unwrap_or(0);
+                if page == 0 {
+                    self.ui(|u| u.set_page(1));
+                }
+                self.ui(|u| u.set_connect_error(ss("")));
+                self.dirty = true;
+            }
+            Err(e) => {
+                self.ui(|u| u.set_connect_error(ss(&e)));
+                self.toast(e, true);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn disconnect(&mut self, user: bool) {
+        if let Some(h) = self.handle.take() {
+            backend::spawn(async move { h.close().await }, |_| {});
+            if user {
+                self.toast("Disconnected.", false);
+                self.ui(|u| u.set_page(0));
+            }
+        }
+        self.sess += 1;
+        lock(&self.inbox).sess = self.sess;
+        self.conn = ConnectionState::Closed;
+        self.syncing = false;
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    fn reconnect(&mut self) {
+        if self.handle.is_none() {
+            return;
+        }
+        if let Some((addr, ann)) = self.target.clone() {
+            self.connect_to(addr.to_string(), ann);
+        }
+    }
+
+    // ---- presets ------------------------------------------------------------
+
+    fn recall_ask(&mut self, n: i32) {
+        let Some(h) = self.handle.clone() else { return };
+        let n = n.clamp(1, 255) as u8;
+        let name = self.preset_slot_name(n);
+        if Self::slot_empty(&name) {
+            self.toast(format!("Preset {n} is empty."), true);
+            return;
+        }
+        self.confirm(
+            &format!("Recall preset {n} \"{name}\"?"),
+            "All settings on the unit are replaced by this preset immediately. Unsaved changes are lost.",
+            "Recall",
+            true,
+            move |app| {
+                app.toast(format!("Recalling preset {n}…"), false);
+                app.syncing = true;
+                backend::spawn(async move { h.recall_preset(n).await }, move |r| {
+                    with_app(|a| match r {
+                        Ok(()) => {
+                            a.reread_preset_names();
+                            a.toast(format!("Preset {n} \"{name}\" recalled. Reading settings…"), false)
+                        }
+                        Err(e) => a.toast(format!("Recall failed: {e}"), true),
+                    })
+                });
+            },
+        );
+    }
+
+    fn store_ask(&mut self, n: i32) {
+        let n = n.clamp(1, 255) as u8;
+        let level = self
+            .int(&Self::gk(&model::CURRENT_USER))
+            .unwrap_or(i64::from(user::LOCKED));
+        if n <= self.readonly_presets() && level > i64::from(user::DEVELOPER) {
+            self.toast(
+                format!("Preset {n} is read-only at the current user level."),
+                true,
+            );
+            return;
+        }
+        let slot = self.preset_slot_name(n);
+        let initial = if Self::slot_empty(&slot) {
+            self.text(&Self::gk(&model::PRESET_NAME))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            slot
+        };
+        self.ui(|u| {
+            u.set_entry_id(ID_STORE_BASE - i32::from(n));
+            u.set_entry_title(ss(format!("Store current settings to slot {n}: name")));
+            u.set_entry_initial(ss(&initial));
+            u.set_entry_hint(ss("Up to 16 characters."));
+            u.set_entry_password(false);
+            u.set_entry_open(true);
+        });
+    }
+
+    fn store_named(&mut self, n: u8, name: String) {
+        let Some(h) = self.handle.clone() else { return };
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii() && !c.is_ascii_control())
+            .take(16)
+            .collect();
+        if name.is_empty() {
+            self.toast("A preset needs a name.", true);
+            return;
+        }
+        let old = self.preset_slot_name(n);
+        let go = move |app: &mut App| {
+            app.toast(format!("Storing preset {n}…"), false);
+            let nm = name.clone();
+            backend::spawn(
+                async move { h.store_preset(n, Some(&nm)).await },
+                move |r| {
+                    with_app(|a| match r {
+                        Ok(()) => {
+                            a.reread_preset_names();
+                            a.toast(format!("Stored to preset {n} \"{name}\"."), false)
+                        }
+                        Err(e) => a.toast(format!("Store failed: {e}"), true),
+                    })
+                },
+            );
+        };
+        if Self::slot_empty(&old) {
+            go(self);
+        } else {
+            self.confirm(
+                &format!("Overwrite preset {n} \"{old}\"?"),
+                "The stored preset in this slot is replaced by the current settings.",
+                "Overwrite",
+                true,
+                go,
+            );
+        }
+    }
+
+    // ---- backup ---------------------------------------------------------------
+
+    /// Slot names can change behind our back (front panel, other clients).
+    fn reread_preset_names(&self) {
+        if let Some(h) = &self.handle {
+            let mut keys = self.model().preset_name_keys();
+            keys.push(Self::gk(&model::PRESET_NUMBER));
+            keys.push(Self::gk(&model::PRESET_NAME));
+            keys.push(Self::gk(&model::STARTUP_PRESET));
+            h.read(&keys);
+        }
+    }
+
+    fn refresh_backups(&mut self) {
+        self.backup_files = backup::list(&self.backup_dir);
+        sync(
+            &self.m.backup_files,
+            self.backup_files
+                .iter()
+                .map(|p| {
+                    ss(p.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default())
+                })
+                .collect(),
+        );
+    }
+
+    fn save_backup(&mut self) {
+        if self.handle.is_none() {
+            return;
+        }
+        let unit = self
+            .text(&Self::gk(&model::UNIT_NAME))
+            .unwrap_or("unit")
+            .trim()
+            .to_string();
+        let (text, n) = backup::export(self.model(), &self.values, &unit);
+        let total = dspctl_proto::setup::paths(self.model()).len();
+        let path = self.backup_dir.join(backup::file_name(&unit));
+        let res =
+            std::fs::create_dir_all(&self.backup_dir).and_then(|_| std::fs::write(&path, text));
+        match res {
+            Ok(()) => {
+                let missing = total.saturating_sub(n);
+                let warn = if missing > 0 {
+                    format!(" {missing} values were not read yet and are missing.")
+                } else {
+                    String::new()
+                };
+                self.toast(
+                    format!("Saved {n} values to {}.{warn}", path.display()),
+                    missing > 0,
+                );
+            }
+            Err(e) => self.toast(format!("Cannot save {}: {e}", path.display()), true),
+        }
+        self.refresh_backups();
+    }
+
+    fn load_backup_ask(&mut self, i: i32) {
+        use dspctl_proto::setup::Setup;
+        let Some(path) = self.backup_files.get(i.max(0) as usize).cloned() else {
+            return;
+        };
+        let fname = path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let setup = match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Setup::from_toml(&t))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("{fname}: {e}"), true);
+                return;
+            }
+        };
+        let (writes, issues) = setup.resolve(self.model());
+        let (blocking, warnings): (Vec<_>, Vec<_>) =
+            issues.iter().partition(|i| backup::is_blocking(i));
+        if !blocking.is_empty() {
+            let mut text = format!("\"{fname}\" does not match this unit. Nothing was written.\n");
+            for i in blocking.iter().take(8) {
+                text.push_str(&format!("\n• {i}"));
+            }
+            if blocking.len() > 8 {
+                text.push_str(&format!("\n… and {} more", blocking.len() - 8));
+            }
+            self.confirm("Cannot apply setup", &text, "Close", false, |_| {});
+            return;
+        }
+        // Values can have changed on the unit (front panel, other clients):
+        // re-read everything the file touches before computing the diff.
+        let Some(h) = self.handle.clone() else { return };
+        let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
+        let warnings: Vec<dspctl_proto::setup::Issue> = warnings.into_iter().cloned().collect();
+        let name = setup.name.clone();
+        self.toast("Reading the unit's current values to compare…", false);
+        backend::spawn(async move { h.read_wait(&keys).await }, move |r| {
+            with_app(|a| {
+                a.tick();
+                if let Err(e) = r {
+                    a.toast(
+                        format!(
+                            "Could not read all current values ({e}); the comparison may be stale."
+                        ),
+                        true,
+                    );
+                }
+                a.load_backup_confirm(fname, name, writes, warnings);
+            })
+        });
+    }
+
+    fn load_backup_confirm(
+        &mut self,
+        fname: String,
+        name: Option<String>,
+        writes: Vec<dspctl_proto::setup::Write>,
+        warnings: Vec<dspctl_proto::setup::Issue>,
+    ) {
+        // Only values that differ from the unit; speaker layer needs installer mode.
+        let mut apply = Vec::new();
+        let mut changes = Vec::new();
+        let mut speaker = 0;
+        for w in writes {
+            let k = w.param.key;
+            if self.values.get(&k) == Some(&w.value) {
+                continue;
+            }
+            if layer_of(&k, w.param.def) == Layer::Speaker && !self.installer {
+                speaker += 1;
+                continue;
+            }
+            let show = |v: Option<&Value>| match v {
+                Some(Value::Int(r)) => params::display(w.param.def, &k, *r),
+                Some(Value::Str(t)) => format!("\"{t}\""),
+                None => "?".into(),
+            };
+            changes.push(format!(
+                "{}: {} → {}",
+                w.path,
+                show(self.values.get(&k)),
+                show(Some(&w.value))
+            ));
+            apply.push((k, w.value));
+        }
+        let mut text = format!(
+            "\"{fname}\"{}: {} value(s) differ from the unit and will be written immediately.",
+            name.as_deref()
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default(),
+            apply.len()
+        );
+        for c in changes.iter().take(12) {
+            text.push_str(&format!("\n• {c}"));
+        }
+        if changes.len() > 12 {
+            text.push_str(&format!("\n… and {} more", changes.len() - 12));
+        }
+        if speaker > 0 {
+            text.push_str(&format!("\n\n{speaker} speaker-layer value(s) are skipped: enable installer mode in Settings to apply them."));
+        }
+        if !warnings.is_empty() {
+            text.push_str("\n\nWarnings:");
+            for w in warnings.iter().take(6) {
+                text.push_str(&format!("\n• {w}"));
+            }
+            if warnings.len() > 6 {
+                text.push_str(&format!("\n… and {} more", warnings.len() - 6));
+            }
+        }
+        if apply.is_empty() {
+            self.confirm("Setup already matches", &text, "Close", false, |_| {});
+            return;
+        }
+        self.confirm("Apply setup from file?", &text, "Apply", true, move |app| {
+            let Some(h) = app.handle.clone() else { return };
+            let (mut ok, mut failed) = (0, 0);
+            for (k, v) in apply {
+                match h.set(k, v.clone()) {
+                    Ok(()) => {
+                        app.values.insert(k, v);
+                        ok += 1;
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            app.dirty = true;
+            let msg = format!("Applied {ok} value(s){}.", if failed > 0 { format!(", {failed} refused by validation") } else { String::new() });
+            match app.int(&Self::gk(&model::PRESET_NUMBER)) {
+                Some(n) if (1..=i64::from(app.model().presets)).contains(&n) => {
+                    let slot = app.preset_slot_name(n as u8);
+                    app.confirm(
+                        "Store to a preset slot?",
+                        &format!("{msg} The setup is live but not stored: it is lost at power-off unless stored. Store it to the current slot {n} \"{slot}\" now? (Use Store on any other slot in the Slots tab to pick a different one.)"),
+                        &format!("Store to {n}…"),
+                        false,
+                        move |app| app.store_ask(n as i32),
+                    );
+                }
+                _ => app.toast(format!("{msg} Store it to a preset slot to keep it over a power cycle."), failed > 0),
+            }
+        });
+    }
+
+    // ---- device ---------------------------------------------------------------
+
+    fn standby(&mut self, on: bool) {
+        let Some(h) = self.handle.clone() else { return };
+        let run = move |app: &mut App| {
+            let hs = Self::gk(&model::HW_STATUS);
+            backend::spawn(
+                async move {
+                    let r = h.command(if on { 4 } else { 5 }).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let _ = h.read_wait(&[hs]).await;
+                    r
+                },
+                move |r| {
+                    with_app(|a| match r {
+                        Ok(()) => a.toast(
+                            if on {
+                                "Unit is going to standby."
+                            } else {
+                                "Unit is waking up."
+                            },
+                            false,
+                        ),
+                        Err(e) => a.toast(
+                            format!("{}: {e}", if on { "Standby" } else { "Wake" }),
+                            true,
+                        ),
+                    })
+                },
+            );
+            app.dirty = true;
+        };
+        if on {
+            self.confirm(
+                "Put the unit in standby?",
+                "All outputs go silent until you wake the unit.",
+                "Standby",
+                true,
+                run,
+            );
+        } else {
+            run(self);
+        }
+    }
+
+    fn locate(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        backend::spawn(async move { h.command(6).await }, |r| {
+            with_app(|a| match r {
+                Ok(()) => a.toast("Locate sent: the unit's display flashes.", false),
+                Err(e) => a.toast(format!("Locate: {e}"), true),
+            })
+        });
+    }
+
+    fn login(&mut self, pw: String) {
+        let Some(h) = self.handle.clone() else { return };
+        if pw.is_empty() {
+            self.toast("Enter a password.", true);
+            return;
+        }
+        backend::spawn(async move { h.login(&pw).await }, |r| {
+            with_app(|a| {
+                a.tick();
+                match r {
+                    Ok(()) => {
+                        let lvl = a
+                            .int(&Self::gk(&model::CURRENT_USER))
+                            .map(|l| user::name(l as u32))
+                            .unwrap_or("unknown");
+                        a.toast(
+                            format!("Login sent. The unit reports user level: {lvl}."),
+                            false,
+                        );
+                    }
+                    Err(e) => a.toast(format!("Login failed: {e}"), true),
+                }
+            })
+        });
+    }
+
+    fn network_ask(&mut self, ip: String, mask: String, dhcp: bool) {
+        let Some(h) = self.handle.clone() else { return };
+        let (ip_a, mask_a) = if dhcp {
+            (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)
+        } else {
+            match (
+                ip.trim().parse::<Ipv4Addr>(),
+                mask.trim().parse::<Ipv4Addr>(),
+            ) {
+                (Ok(i), Ok(m)) => (i, m),
+                _ => {
+                    self.toast("Enter a valid IP address and subnet mask (e.g. 192.168.1.50 / 255.255.255.0).", true);
+                    return;
+                }
+            }
+        };
+        let target = if dhcp {
+            "DHCP (address assigned by your router)".to_string()
+        } else {
+            format!("{ip_a} / {mask_a}")
+        };
+        self.confirm(
+            "Change the unit's network settings?",
+            &format!("New setting: {target}. The unit moves to the new address and this connection drops. If the address is outside your network, you can only reach the unit again from a matching network."),
+            "Apply",
+            true,
+            move |app| {
+                app.toast("Applying network settings…", false);
+                backend::spawn(async move { h.set_network(ip_a, mask_a).await }, move |r| {
+                    with_app(|a| match r {
+                        Ok(()) => a.toast(format!("Network settings applied ({target}). Reconnect at the new address."), false),
+                        Err(e) => a.toast(format!("Network settings: {e}"), true),
+                    })
+                });
+            },
+        );
+    }
+
+    // ---- settings ---------------------------------------------------------------
+
+    fn installer_ask(&mut self, on: bool) {
+        if on {
+            self.confirm(
+                "Enable installer mode?",
+                "Installer mode unlocks speaker-protection settings: output crossover, output EQ, output limiter, speaker delay and polarity. Wrong values can destroy loudspeakers or overload the amplifier. Continue only if you know the speaker system's specification.",
+                "Enable",
+                true,
+                |app| app.set_installer(true),
+            );
+        } else {
+            self.set_installer(false);
+        }
+    }
+
+    fn set_installer(&mut self, on: bool) {
+        self.installer = on;
+        self.dirty = true;
+        if self.handle.is_some() {
+            self.toast(
+                if on {
+                    "Installer mode on. Reconnecting with speaker-layer writes allowed…"
+                } else {
+                    "Installer mode off. Reconnecting…"
+                },
+                false,
+            );
+            self.reconnect();
+        }
+    }
+
+    fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+        self.dirty = true;
+        if self.handle.is_some() {
+            self.toast(
+                if on {
+                    "Read-only mode on. Reconnecting…"
+                } else {
+                    "Read-only mode off. Reconnecting…"
+                },
+                false,
+            );
+            self.reconnect();
+        }
+    }
+
+    fn set_meter_rate(&mut self, r: i32) {
+        self.meter_rate = r.clamp(0, 20);
+        if let Some(h) = &self.handle {
+            h.want_meters(self.meter_rate > 0);
+        }
+        self.meters_new = true;
+        self.dirty = true;
+    }
+}
+
+pub use dspctl_proto::model::layer_of;
+
+fn skipped_note(n: usize) -> String {
+    if n > 0 {
+        format!(" ({n} skipped: unknown or locked)")
+    } else {
+        String::new()
+    }
+}
+
+/// "a.b.c.d", "a.b.c.d:port", "host" or "host:port" -> socket address.
+async fn resolve(s: &str) -> Result<SocketAddr, String> {
+    if let Ok(a) = s.parse::<SocketAddr>() {
+        return Ok(a);
+    }
+    if let Ok(ip) = s.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, CONTROL_PORT));
+    }
+    let with_port = if s
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+    {
+        s.to_string()
+    } else {
+        format!("{s}:{CONTROL_PORT}")
+    };
+    tokio::net::lookup_host(with_port)
+        .await
+        .map_err(|e| format!("Cannot resolve \"{s}\": {e}"))?
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| format!("No IPv4 address for \"{s}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_forms() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(
+            rt.block_on(resolve("10.0.0.5")).unwrap(),
+            "10.0.0.5:50675".parse().unwrap()
+        );
+        assert_eq!(
+            rt.block_on(resolve("10.0.0.5:1234")).unwrap(),
+            "10.0.0.5:1234".parse().unwrap()
+        );
+        assert_eq!(
+            rt.block_on(resolve("localhost")).unwrap().port(),
+            CONTROL_PORT
+        );
+    }
+
+    #[test]
+    fn output_speaker_layer() {
+        let k = Key::new(StructId::PEQ, MemberId::GAIN, 128, 3);
+        assert_eq!(layer_of(&k, &model::PEQ_GAIN), Layer::Speaker);
+        let k = Key::new(StructId::PEQ, MemberId::GAIN, 0, 3);
+        assert_eq!(layer_of(&k, &model::PEQ_GAIN), Layer::Admin);
+        let k = Key::new(StructId::HPF, MemberId::FREQ, 129, 0);
+        assert_eq!(layer_of(&k, &model::HPF_FREQ), Layer::Speaker);
+        // Output compressors protect the speakers too.
+        let k = Key::new(StructId::COMPRESSOR, MemberId::THRESHOLD, 128, 1);
+        assert_eq!(layer_of(&k, &model::BLC_THRESHOLD), Layer::Speaker);
+        let k = Key::new(StructId::COMPRESSOR, MemberId::THRESHOLD, 0, 1);
+        assert_eq!(layer_of(&k, &model::BLC_THRESHOLD), Layer::Admin);
+    }
+
+    #[test]
+    fn mirror_rules() {
+        assert!(App::mirrors(&Key::new(StructId::PEQ, MemberId::GAIN, 0, 0)));
+        assert!(!App::mirrors(&Key::new(
+            StructId::MIXER,
+            MemberId::GAIN,
+            128,
+            0
+        )));
+        assert!(!App::mirrors(&Key::new(
+            StructId::CHANNEL,
+            MemberId::SHORT_NAME,
+            0,
+            0
+        )));
+        assert!(!App::mirrors(&Key::new(
+            StructId::MUTE,
+            MemberId::MUTE,
+            0,
+            0
+        )));
+    }
+}

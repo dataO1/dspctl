@@ -1,0 +1,251 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Api, Ui, Strip, MeterV, MixRow, PV } from "globals.slint";
+import { Btn, Card, Badge, SectionTitle, ValueBox, Toggle, ParamRow, Meter } from "widgets.slint";
+
+component StripCard inherits Rectangle {
+    in property <Strip> s;
+    in property <MeterV> m;
+    background: Theme.panel;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.s.mute.value > 0.5 ? Theme.danger.with-alpha(0.7) : Theme.border;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.s.title;
+                color: Theme.dim;
+                font-size: Theme.small;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            ValueBox {
+                pv: root.s.name;
+                centered: false;
+                font-size: Theme.font;
+            }
+        }
+        if root.s.has-source: ParamRow {
+            pv: root.s.source;
+            stacked: true;
+        }
+        ParamRow {
+            pv: root.s.gain;
+            stacked: true;
+        }
+        Meter {
+            m: root.m;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Toggle {
+                pv: root.s.mute;
+                on-text: "MUTED";
+                off-text: "Mute";
+                active-color: Theme.danger;
+                horizontal-stretch: 1;
+            }
+            if root.s.ch >= 128: Toggle {
+                pv: root.s.invert;
+                on-text: "Ø inv";
+                off-text: "Ø";
+                active-color: Theme.orange;
+                horizontal-stretch: 1;
+            }
+            if root.s.has-link: Toggle {
+                pv: root.s.link;
+                on-text: "Linked";
+                off-text: "Link";
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}
+
+component StripGroup inherits VerticalLayout {
+    in property <[Strip]> strips;
+    in property <[MeterV]> meters;
+    spacing: 8px;
+    if Theme.compact: VerticalLayout {
+        spacing: 8px;
+        for s[i] in root.strips: StripCard {
+            s: s;
+            m: root.meters[i];
+        }
+    }
+    if !Theme.compact: HorizontalLayout {
+        spacing: 8px;
+        for s[i] in root.strips: StripCard {
+            s: s;
+            m: root.meters[i];
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+component MixCell inherits Rectangle {
+    in property <PV> pv;
+    property <bool> on: root.pv.known && root.pv.value > -47.99;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    min-height: Theme.compact ? 48px : 40px;
+    min-width: 54px;
+    border-radius: 6px;
+    background: !root.pv.known ? Theme.panel2 : root.on ? Theme.accent.with-alpha(0.25 + 0.6 * root.pv.frac) : Theme.field;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.border;
+    opacity: root.pv.enabled ? 1.0 : 0.45;
+    TouchArea {
+        enabled: root.editable;
+        mouse-cursor: pointer;
+        clicked => {
+            Api.toggle(root.pv.id);
+        }
+    }
+    VerticalLayout {
+        padding: 3px;
+        Text {
+            text: !root.pv.known ? "—" : root.on ? "ON" : "off";
+            color: root.on ? #ffffff : Theme.dim;
+            font-size: Theme.small;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            border-radius: 4px;
+            background: vta.has-hover ? #ffffff18 : transparent;
+            Text {
+                text: root.pv.known && root.on ? root.pv.text : "";
+                color: Theme.text;
+                font-size: Theme.small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            vta := TouchArea {
+                enabled: root.editable;
+                mouse-cursor: pointer;
+                clicked => {
+                    Ui.activate(root.pv);
+                }
+            }
+        }
+    }
+}
+
+export component OverviewPage inherits Rectangle {
+    sv1 := ScrollView {
+        content-width: sv1.visible-width;
+        VerticalLayout {
+            width: sv1.visible-width;
+            padding: Theme.compact ? 10px : 16px;
+            spacing: 12px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 8px;
+                SectionTitle {
+                    text: "Overview";
+                    vertical-alignment: center;
+                }
+                Rectangle { }
+                if Ui.standby: Badge {
+                    text: "STANDBY";
+                    tint: Theme.warn;
+                }
+                Badge {
+                    text: Ui.temperature;
+                    tint: Ui.temp-level == 2 ? Theme.danger : Ui.temp-level == 1 ? Theme.warn : Theme.dim;
+                }
+            }
+            Card {
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "PRESET";
+                            color: Theme.dim;
+                            font-size: Theme.small;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: Ui.preset-text + (Ui.preset-changed ? "  (modified)" : "");
+                            color: Theme.text;
+                            font-size: Theme.title;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                    }
+                    Btn {
+                        text: "Presets…";
+                        clicked => {
+                            Ui.page = 3;
+                            Api.page-changed(3);
+                        }
+                    }
+                }
+                if Ui.sync-text != "": Text {
+                    text: Ui.sync-text;
+                    color: Theme.warn;
+                    font-size: Theme.small;
+                }
+            }
+            Text {
+                text: "INPUTS";
+                color: Theme.dim;
+                font-size: Theme.small;
+                font-weight: 700;
+            }
+            StripGroup {
+                strips: Ui.inputs;
+                meters: Ui.meters-in;
+            }
+            Text {
+                text: "OUTPUTS";
+                color: Theme.dim;
+                font-size: Theme.small;
+                font-weight: 700;
+            }
+            StripGroup {
+                strips: Ui.outputs;
+                meters: Ui.meters-out;
+            }
+            Card {
+                title: "ROUTING (output ← input; tap to switch on 0 dB / off, tap the value to set a gain)";
+                HorizontalLayout {
+                    spacing: 4px;
+                    Rectangle {
+                        width: Theme.compact ? 56px : 90px;
+                    }
+                    for c in Ui.mixer-cols: Text {
+                        text: c;
+                        color: Theme.dim;
+                        font-size: Theme.small;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 54px;
+                    }
+                }
+                for row in Ui.mixer: HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        width: Theme.compact ? 56px : 90px;
+                        text: row.label;
+                        color: Theme.dim;
+                        font-size: Theme.small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    for cell in row.cells: MixCell {
+                        pv: cell;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+}

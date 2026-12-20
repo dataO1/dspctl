@@ -1,0 +1,507 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, PV, MeterV, Api, Ui } from "globals.slint";
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <color> active-color: Theme.accent;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <length> font-size: Theme.font;
+    callback clicked;
+    min-height: Theme.touch;
+    min-width: max(Theme.touch, label.preferred-width + 18px);
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.active ? root.active-color : root.primary ? Theme.accent.darker(0.15) : root.danger ? Theme.danger.darker(0.35) : ta.pressed ? Theme.panel3.brighter(0.2) : ta.has-hover ? Theme.panel3 : Theme.panel2;
+    border-width: 1px;
+    border-color: root.active ? root.active-color.brighter(0.2) : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.4;
+    label := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.active || root.primary || root.danger ? #ffffff : Theme.text;
+        font-size: root.font-size;
+        font-weight: root.active ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    background: Theme.panel;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: Theme.compact ? 10px : 12px;
+        spacing: 8px;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.dim;
+            font-size: Theme.small;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+        }
+        @children
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.accent;
+    height: Theme.compact ? 24px : 22px;
+    min-width: t.preferred-width + 14px;
+    horizontal-stretch: 0;
+    border-radius: 11px;
+    background: root.tint.with-alpha(0.18);
+    border-width: 1px;
+    border-color: root.tint.with-alpha(0.6);
+    t := Text {
+        text: root.text;
+        color: root.tint.brighter(0.3);
+        font-size: Theme.small;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Value field: drag horizontally to change a number (relative, no jumps),
+// tap to type a value or pick an option. No mouse-wheel edits: scrolling
+// the page over a field must never change a value.
+export component ValueBox inherits Rectangle {
+    in property <PV> pv;
+    in property <length> drag-span: 320px;
+    in property <bool> centered: true;
+    in property <length> font-size: Theme.font;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    property <bool> dragging: false;
+    property <float> start-frac: 0;
+    min-height: Theme.touch;
+    min-width: 52px;
+    border-radius: 5px;
+    clip: true;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: root.dragging ? Theme.accent : ta.has-hover && root.editable ? Theme.dim : Theme.border;
+    opacity: root.pv.enabled ? 1.0 : 0.4;
+    if root.pv.kind == 0 && root.pv.known: Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: parent.width * clamp(root.pv.frac, 0, 1);
+        background: Theme.accent.with-alpha(root.dragging ? 0.38 : 0.22);
+    }
+    if root.pv.kind == 2 && root.editable: Text {
+        x: parent.width - 14px;
+        text: "▾";
+        color: Theme.dim;
+        font-size: Theme.small;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    Text {
+        x: 6px;
+        width: parent.width - 12px - (root.pv.kind == 2 ? 10px : 0px);
+        height: parent.height;
+        text: root.pv.known ? root.pv.text : "—";
+        color: root.pv.known ? Theme.text : Theme.dim;
+        font-size: root.font-size;
+        horizontal-alignment: root.centered ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        enabled: root.editable;
+        mouse-cursor: root.pv.kind == 0 ? ew-resize : pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dragging = false;
+                root.start-frac = root.pv.frac;
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                if (root.dragging) {
+                    Api.graph-release();
+                }
+            }
+        }
+        moved => {
+            if (root.pv.kind == 0) {
+                if (!root.dragging && abs(self.mouse-x - self.pressed-x) > 8px) {
+                    root.dragging = true;
+                }
+                if (root.dragging) {
+                    Api.set-frac(root.pv.id, clamp(root.start-frac + (self.mouse-x - self.pressed-x) / root.drag-span, 0, 1));
+                }
+            }
+        }
+        clicked => {
+            if (!root.dragging) {
+                Ui.activate(root.pv);
+            }
+            root.dragging = false;
+        }
+    }
+}
+
+// Bool parameter as a toggle button.
+export component Toggle inherits Btn {
+    in property <PV> pv;
+    in property <string> on-text: root.pv.label;
+    in property <string> off-text: root.pv.label;
+    text: !root.pv.known ? root.pv.label + " ?" : root.pv.value > 0.5 ? root.on-text : root.off-text;
+    active: root.pv.known && root.pv.value > 0.5;
+    enabled: root.pv.enabled && root.pv.known;
+    clicked => {
+        Api.toggle(root.pv.id);
+    }
+}
+
+// A labelled parameter row. Numbers get [-] [+] buttons beside the fader.
+export component ParamRow inherits VerticalLayout {
+    in property <PV> pv;
+    in property <bool> stacked: Theme.compact;
+    in property <length> label-width: 120px;
+    spacing: 3px;
+    if root.stacked: HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.pv.label;
+            color: Theme.dim;
+            font-size: Theme.small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        if !root.stacked: Text {
+            width: root.label-width;
+            text: root.pv.label;
+            color: Theme.dim;
+            font-size: Theme.font;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.pv.kind == 1: Toggle {
+            pv: root.pv;
+            on-text: "On";
+            off-text: "Off";
+            horizontal-stretch: 1;
+        }
+        if root.pv.kind == 4: Text {
+            text: root.pv.known ? root.pv.text : "—";
+            color: Theme.text;
+            font-size: Theme.font;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-height: Theme.touch;
+        }
+        if root.pv.kind == 0 || root.pv.kind == 2 || root.pv.kind == 3: ValueBox {
+            pv: root.pv;
+            horizontal-stretch: 1;
+        }
+        if root.pv.kind == 0: Btn {
+            text: "−";
+            width: Theme.touch;
+            enabled: root.pv.enabled && root.pv.known;
+            clicked => {
+                Api.nudge(root.pv.id, -1);
+            }
+        }
+        if root.pv.kind == 0: Btn {
+            text: "+";
+            width: Theme.touch;
+            enabled: root.pv.enabled && root.pv.known;
+            clicked => {
+                Api.nudge(root.pv.id, 1);
+            }
+        }
+    }
+    if root.pv.note != "": Text {
+        text: root.pv.note;
+        color: Theme.warn;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+// Horizontal VU (green/yellow/red) with gain-reduction bar underneath.
+export component Meter inherits VerticalLayout {
+    in property <MeterV> m;
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            height: Theme.compact ? 14px : 12px;
+            border-radius: 3px;
+            background: #07090c;
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.m.vu, 0, 1);
+                height: parent.height;
+                background: root.m.level == 2 ? Theme.danger : root.m.level == 1 ? Theme.warn : Theme.ok;
+            }
+            // 0 dB mark (range -48..+12).
+            Rectangle {
+                x: parent.width * 0.8;
+                width: 1px;
+                height: parent.height;
+                background: #ffffff60;
+            }
+        }
+        Text {
+            width: 52px;
+            text: root.m.text;
+            color: Theme.dim;
+            font-size: Theme.small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            height: 6px;
+            border-radius: 2px;
+            background: #07090c;
+            clip: true;
+            Rectangle {
+                x: parent.width - self.width;
+                width: parent.width * clamp(root.m.gr, 0, 1);
+                height: parent.height;
+                background: Theme.orange;
+            }
+        }
+        Text {
+            width: 52px;
+            text: root.m.gr-text;
+            color: Theme.orange;
+            font-size: Theme.small - 1px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: Theme.title;
+    font-weight: 700;
+}
+
+export component Placeholder inherits Rectangle {
+    in property <string> text: "Connect to a unit on the Devices page first.";
+    VerticalLayout {
+        alignment: center;
+        padding: 20px;
+        Text {
+            text: root.text;
+            color: Theme.dim;
+            font-size: Theme.font;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 12px;
+            Btn {
+                text: "Go to Devices";
+                primary: true;
+                clicked => {
+                    Ui.page = 0;
+                    Api.page-changed(0);
+                }
+            }
+        }
+    }
+}
+
+// Full-window modal backdrop.
+export component Backdrop inherits Rectangle {
+    background: #000000b0;
+    TouchArea { }
+}
+
+export component EntryDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 420px);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: Ui.entry-title;
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    le := LineEdit {
+                        text: Ui.entry-initial;
+                        input-type: Ui.entry-password ? InputType.password : InputType.text;
+                        min-height: Theme.touch;
+                        font-size: Theme.font;
+                        accepted(t) => {
+                            Ui.entry-open = false;
+                            Api.entry-commit(Ui.entry-id, t);
+                        }
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                    }
+                    if Ui.entry-hint != "": Text {
+                        text: Ui.entry-hint;
+                        color: Theme.dim;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Btn {
+                            text: "Cancel";
+                            clicked => {
+                                Ui.entry-open = false;
+                            }
+                        }
+                        Btn {
+                            text: "Set";
+                            primary: true;
+                            clicked => {
+                                Ui.entry-open = false;
+                                Api.entry-commit(Ui.entry-id, le.text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PickDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 380px);
+                height: min(root.height - 48px, 80px + Ui.pick-options.length * (Theme.touch + 4px));
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: Ui.pick-title;
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                    }
+                    ScrollView {
+                        VerticalLayout {
+                            spacing: 4px;
+                            for opt[i] in Ui.pick-options: Btn {
+                                text: opt;
+                                active: i == Ui.pick-current;
+                                clicked => {
+                                    Ui.pick-open = false;
+                                    Api.choose(Ui.pick-id, i);
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Btn {
+                            text: "Cancel";
+                            clicked => {
+                                Ui.pick-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ConfirmDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 460px);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 2px;
+                border-color: Ui.confirm-danger ? Theme.danger : Theme.border;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    Text {
+                        text: Ui.confirm-title;
+                        color: Ui.confirm-danger ? Theme.danger.brighter(0.3) : Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: Ui.confirm-text;
+                        color: Theme.text;
+                        font-size: Theme.font;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Btn {
+                            text: "Cancel";
+                            clicked => {
+                                Ui.confirm-open = false;
+                                Api.confirm-cancel();
+                            }
+                        }
+                        Btn {
+                            text: Ui.confirm-ok-label;
+                            primary: !Ui.confirm-danger;
+                            danger: Ui.confirm-danger;
+                            clicked => {
+                                Ui.confirm-open = false;
+                                Api.confirm-ok();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

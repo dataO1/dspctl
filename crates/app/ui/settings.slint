@@ -1,0 +1,96 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Api, Ui } from "globals.slint";
+import { Btn, Card, SectionTitle } from "widgets.slint";
+
+export component SettingsPage inherits Rectangle {
+    sv1 := ScrollView {
+        content-width: sv1.visible-width;
+        VerticalLayout {
+            width: sv1.visible-width;
+            padding: Theme.compact ? 10px : 16px;
+            spacing: 12px;
+            alignment: start;
+            SectionTitle {
+                text: "Settings";
+            }
+            Card {
+                title: "INSTALLER MODE";
+                Text {
+                    text: "Unlocks the speaker layer: output crossover, output EQ, output limiter, speaker delay, polarity and band-compressor enables. These settings protect the loudspeakers and the amplifier. Wrong values can destroy drivers (e.g. a tweeter without its high-pass) or overload the amp. Only change them if you know the speaker system's specification. The output limiter stays capped at the factory +12.6 dB.";
+                    color: Theme.warn;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Btn {
+                        text: Ui.installer ? "Installer mode ON" : "Enable installer mode…";
+                        active: Ui.installer;
+                        active-color: Theme.danger;
+                        clicked => {
+                            Api.set-installer(!Ui.installer);
+                        }
+                    }
+                }
+            }
+            Card {
+                title: "READ-ONLY MODE";
+                Text {
+                    text: "Never write to the unit. Use it to watch meters and settings during a show without the risk of an accidental change.";
+                    color: Theme.dim;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: Ui.read-only ? "Read-only ON" : "Read-only off";
+                        active: Ui.read-only;
+                        active-color: Theme.warn;
+                        clicked => {
+                            Api.set-read-only(!Ui.read-only);
+                        }
+                    }
+                }
+            }
+            Card {
+                title: "METERS";
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Btn {
+                        text: "Off";
+                        active: Ui.meter-rate == 0;
+                        clicked => {
+                            Api.set-meter-rate(0);
+                        }
+                    }
+                    Btn {
+                        text: "10 Hz";
+                        active: Ui.meter-rate == 10;
+                        clicked => {
+                            Api.set-meter-rate(10);
+                        }
+                    }
+                    Btn {
+                        text: "20 Hz";
+                        active: Ui.meter-rate == 20;
+                        clicked => {
+                            Api.set-meter-rate(20);
+                        }
+                    }
+                }
+            }
+            Card {
+                title: "ABOUT";
+                Text {
+                    text: "dspctl: free control software for ALLDSP-based amplifiers (Sinbosen D4-3500 / SBD44 + D4).\nLicense: GPL-3.0-or-later. No warranty.\nNot affiliated with, endorsed by or supported by ALLDSP or Sinbosen. ALLControl is a product of ALLDSP.";
+                    color: Theme.text;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

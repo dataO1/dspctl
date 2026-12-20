@@ -1,0 +1,288 @@
+// Shared types, theme, state and callbacks between Rust and the UI.
+
+export global Theme {
+    in-out property <bool> compact: false;
+    out property <color> bg: #0c0e12;
+    out property <color> panel: #15181e;
+    out property <color> panel2: #1d2129;
+    out property <color> panel3: #262b35;
+    out property <color> field: #10131a;
+    out property <color> border: #2d333f;
+    out property <color> text: #e8eaee;
+    out property <color> dim: #8b93a1;
+    out property <color> accent: #3d9df6;
+    out property <color> ok: #39c56b;
+    out property <color> warn: #f0b429;
+    out property <color> danger: #ec4646;
+    out property <color> orange: #f08a24;
+    out property <length> touch: compact ? 44px : 32px;
+    out property <length> font: compact ? 15px : 13px;
+    out property <length> small: compact ? 13px : 11px;
+    out property <length> title: compact ? 18px : 16px;
+    out property <length> gap: compact ? 8px : 8px;
+}
+
+/// One editable (or read-only) parameter as the UI shows it.
+/// kind: 0 number, 1 bool, 2 enum, 3 text, 4 read-only.
+export struct PV {
+    id: int,
+    label: string,
+    kind: int,
+    value: float,
+    frac: float,
+    text: string,
+    options: [string],
+    enabled: bool,
+    known: bool,
+    note: string,
+}
+
+export struct PVGroup {
+    title: string,
+    params: [PV],
+}
+
+export struct Strip {
+    ch: int,
+    title: string,
+    name: PV,
+    source: PV,
+    gain: PV,
+    mute: PV,
+    invert: PV,
+    link: PV,
+    has-source: bool,
+    has-link: bool,
+}
+
+export struct MeterV {
+    vu: float,
+    gr: float,
+    text: string,
+    gr-text: string,
+    level: int,
+}
+
+export struct MixRow {
+    label: string,
+    cells: [PV],
+}
+
+export struct BandRow {
+    index: int,
+    label: string,
+    type: PV,
+    freq: PV,
+    q: PV,
+    gain: PV,
+    on: PV,
+    x: float,
+    y: float,
+    active: bool,
+    color: color,
+}
+
+export struct UnitRow {
+    title: string,
+    detail: string,
+    addr: string,
+    supported: bool,
+}
+
+export struct PresetRow {
+    n: int,
+    name: string,
+    empty: bool,
+    current: bool,
+    locked: bool,
+    startup: bool,
+}
+
+export struct GridLine {
+    pos: float,
+    label: string,
+    major: bool,
+}
+
+export struct Flag {
+    label: string,
+    on: bool,
+    bad: bool,
+}
+
+export struct KV {
+    k: string,
+    v: string,
+}
+
+export global Api {
+    // Generic parameter edits (id = encoded key or pseudo id).
+    callback set-frac(int, float);
+    callback nudge(int, int);
+    callback toggle(int);
+    callback choose(int, int);
+    callback entry-commit(int, string);
+    // Navigation and selection.
+    callback page-changed(int);
+    callback select-channel(int);
+    callback select-band(int);
+    callback graph-press(float, float, length, length);
+    callback graph-drag(float, float);
+    callback graph-release();
+    callback graph-wheel(float, float, length, length, int);
+    callback copy-channel(int);
+    // Devices.
+    callback discover();
+    callback connect-addr(string);
+    callback connect-row(int);
+    callback disconnect();
+    // Presets / backup.
+    callback recall-preset(int);
+    callback store-preset(int);
+    callback save-backup();
+    callback refresh-backups();
+    callback load-backup(int);
+    // Device.
+    callback standby(bool);
+    callback locate();
+    callback login(string);
+    callback apply-network(string, string, bool);
+    // Settings.
+    callback set-installer(bool);
+    callback set-read-only(bool);
+    callback set-meter-rate(int);
+    // Dialogs.
+    callback confirm-ok();
+    callback confirm-cancel();
+}
+
+export global Ui {
+    // Navigation: 0 devices, 1 overview, 2 channel, 3 presets, 4 device, 5 settings.
+    in-out property <int> page: 0;
+    in-out property <bool> connected: false;
+    in-out property <string> conn-text: "Not connected";
+    in-out property <int> conn-level: 2;
+    in-out property <string> unit-title: "dspctl";
+    in-out property <bool> installer: false;
+    in-out property <bool> read-only: false;
+    in-out property <int> meter-rate: 20;
+
+    // Devices.
+    in-out property <[UnitRow]> discovered;
+    in-out property <bool> scanning: false;
+    in-out property <string> scan-text: "";
+    in-out property <string> connect-error: "";
+
+    // Overview.
+    in-out property <[Strip]> inputs;
+    in-out property <[Strip]> outputs;
+    in-out property <[MeterV]> meters-in;
+    in-out property <[MeterV]> meters-out;
+    in-out property <[MixRow]> mixer;
+    in-out property <[string]> mixer-cols;
+    in-out property <string> preset-text: "—";
+    in-out property <string> temperature: "—";
+    in-out property <int> temp-level: 0;
+    in-out property <bool> standby: false;
+    in-out property <bool> preset-changed: false;
+    in-out property <string> sync-text: "";
+
+    // Channel editor.
+    in-out property <[string]> channel-tabs;
+    in-out property <int> sel-ch: 0;
+    in-out property <bool> ch-output: false;
+    in-out property <string> ch-title;
+    in-out property <[PV]> ch-basic;
+    in-out property <string> delay-hint;
+    in-out property <[PV]> ch-hpf;
+    in-out property <[PV]> ch-lpf;
+    in-out property <[PV]> ch-limiter;
+    in-out property <string> limiter-note;
+    in-out property <[PV]> ch-comp;
+    in-out property <[PVGroup]> ch-blc;
+    in-out property <[BandRow]> bands;
+    in-out property <int> sel-band: 0;
+    in-out property <[PV]> sel-band-params;
+    in-out property <string> sel-band-title;
+    in-out property <string> sel-band-hint;
+    in-out property <string> curve-total;
+    in-out property <string> curve-xover;
+    in-out property <string> curve-sel;
+    in-out property <[string]> curve-bands;
+    in-out property <[GridLine]> grid-x;
+    in-out property <[GridLine]> grid-y;
+    in-out property <[string]> copy-targets;
+    in-out property <PV> ch-link;
+    in-out property <string> link-text;
+    in-out property <bool> speaker-locked;
+
+    // Presets.
+    in-out property <[PresetRow]> presets;
+    in-out property <PV> startup-pv;
+    in-out property <string> preset-info;
+    in-out property <string> backup-dir;
+    in-out property <[string]> backup-files;
+
+    // Device.
+    in-out property <[KV]> info;
+    in-out property <[Flag]> status-flags;
+    in-out property <[Flag]> rights;
+    in-out property <string> user-level;
+    in-out property <PV> unit-name-pv;
+    in-out property <PV> standby-delay-pv;
+    in-out property <[PV]> panel-toggles;
+    in-out property <string> net-ip;
+    in-out property <string> net-mask;
+    in-out property <bool> net-dhcp;
+    in-out property <string> net-text;
+
+    // Toast.
+    in-out property <string> toast;
+    in-out property <bool> toast-error;
+    in-out property <bool> toast-visible: false;
+
+    // Entry dialog (number / text).
+    in-out property <bool> entry-open: false;
+    in-out property <int> entry-id;
+    in-out property <string> entry-title;
+    in-out property <string> entry-initial;
+    in-out property <string> entry-hint;
+    in-out property <bool> entry-password: false;
+
+    // Option picker.
+    in-out property <bool> pick-open: false;
+    in-out property <int> pick-id;
+    in-out property <string> pick-title;
+    in-out property <[string]> pick-options;
+    in-out property <float> pick-current;
+
+    // Confirmation dialog.
+    in-out property <bool> confirm-open: false;
+    in-out property <string> confirm-title;
+    in-out property <string> confirm-text;
+    in-out property <string> confirm-ok-label: "OK";
+    in-out property <bool> confirm-danger: false;
+
+    // Open the editor for a parameter (tap on its value).
+    public function activate(pv: PV) {
+        if (!pv.enabled || !pv.known) {
+            return;
+        }
+        if (pv.kind == 1) {
+            Api.toggle(pv.id);
+        } else if (pv.kind == 2) {
+            self.pick-id = pv.id;
+            self.pick-title = pv.label;
+            self.pick-options = pv.options;
+            self.pick-current = pv.value;
+            self.pick-open = true;
+        } else if (pv.kind == 0 || pv.kind == 3) {
+            self.entry-id = pv.id;
+            self.entry-title = pv.label;
+            self.entry-initial = pv.kind == 3 ? pv.text : pv.text;
+            self.entry-hint = pv.note;
+            self.entry-password = false;
+            self.entry-open = true;
+        }
+    }
+}
