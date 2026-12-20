@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.dataO1.dspctl</string>
+  <key>CFBundleName</key><string>dspctl</string>
+  <key>CFBundleDisplayName</key><string>dspctl</string>
+  <key>CFBundleExecutable</key><string>dspctl-app</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>MinimumOSVersion</key><string>15.0</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UILaunchScreen</key><dict/>
+  <key>UIRequiresFullScreen</key><false/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <!-- The app talks to amplifiers on the local network (TCP 50675, UDP 50674/50774). -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>dspctl connects to your amplifier on the local network.</string>
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+</dict>
+</plist>

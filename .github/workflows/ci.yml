@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - run: nix flake check -L
+
+  ios:
+    # Builds an unsigned iOS app bundle. Signing needs your Apple ID
+    # (see packaging/ios/README.md); it can be done on Linux with rcodesign.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Build
+        run: cargo build --release -p dspctl-app --target aarch64-apple-ios
+      - name: Bundle (unsigned)
+        run: packaging/ios/bundle.sh target/aarch64-apple-ios/release/dspctl-app dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dspctl-ios-unsigned
+          path: dist/dspctl-unsigned.ipa
