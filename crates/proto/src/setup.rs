@@ -343,11 +343,11 @@ fn shelf_q(index: &BTreeMap<String, Param>, writes: &mut Vec<Write>, issues: &mu
         let qpath = format!("{band}.q");
         match writes.iter_mut().find(|w| w.path == qpath) {
             Some(w) => {
-                if let Value::Int(q) = w.value {
-                    if q < 30 {
-                        w.value = Value::Int(30);
-                        issues.push(Issue::Adjusted { path: qpath, note: "shelf Q raised to 3.0 (unit minimum for shelves)".into() });
-                    }
+                if let Value::Int(q) = w.value
+                    && q < 30
+                {
+                    w.value = Value::Int(30);
+                    issues.push(Issue::Adjusted { path: qpath, note: "shelf Q raised to 3.0 (unit minimum for shelves)".into() });
                 }
             }
             None => {

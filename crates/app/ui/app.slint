@@ -1,6 +1,225 @@
+import { Theme, Api, Ui } from "globals.slint";
+import { Btn, Badge, Placeholder, EntryDialog, PickDialog, ConfirmDialog } from "widgets.slint";
+import { DevicesPage } from "devices.slint";
+import { OverviewPage } from "overview.slint";
+import { ChannelPage } from "channel.slint";
+import { PresetsPage } from "presets.slint";
+import { DevicePage } from "device.slint";
+import { SettingsPage } from "settings.slint";
+
+export { Theme, Api, Ui }
+
+component NavButton inherits Rectangle {
+    in property <string> text;
+    in property <int> page;
+    property <bool> active: Ui.page == root.page;
+    min-height: Theme.compact ? 52px : 38px;
+    border-radius: 6px;
+    background: root.active ? Theme.accent.with-alpha(0.22) : ta.has-hover ? Theme.panel2 : transparent;
+    Rectangle {
+        x: 0;
+        width: Theme.compact ? parent.width : 3px;
+        height: Theme.compact ? 3px : parent.height;
+        y: 0;
+        background: root.active ? Theme.accent : transparent;
+    }
+    Text {
+        x: Theme.compact ? 0 : 14px;
+        width: Theme.compact ? parent.width : parent.width - 14px;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? Theme.text : Theme.dim;
+        font-size: Theme.compact ? 12px : Theme.font;
+        font-weight: root.active ? 700 : 500;
+        horizontal-alignment: Theme.compact ? center : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Ui.page = root.page;
+            Api.page-changed(root.page);
+        }
+    }
+}
+
+component Pages inherits Rectangle {
+    background: Theme.bg;
+    if Ui.page == 0: DevicesPage { }
+    if Ui.page == 1 && Ui.connected: OverviewPage { }
+    if Ui.page == 2 && Ui.connected: ChannelPage { }
+    if Ui.page == 3 && Ui.connected: PresetsPage { }
+    if Ui.page == 4 && Ui.connected: DevicePage { }
+    if Ui.page == 5: SettingsPage { }
+    if Ui.page >= 1 && Ui.page <= 4 && !Ui.connected: Placeholder { }
+}
+
+component StatusBar inherits Rectangle {
+    background: Theme.panel;
+    height: Theme.compact ? 40px : 44px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            text: Ui.unit-title;
+            color: Theme.text;
+            font-size: Theme.title;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if Ui.read-only: Badge {
+            y: (parent.height - self.height) / 2;
+            text: "READ-ONLY";
+            tint: Theme.warn;
+        }
+        if Ui.installer: Badge {
+            y: (parent.height - self.height) / 2;
+            text: "INSTALLER";
+            tint: Theme.danger;
+        }
+        Badge {
+            y: (parent.height - self.height) / 2;
+            text: Ui.conn-text;
+            tint: Ui.conn-level == 0 ? Theme.ok : Ui.conn-level == 1 ? Theme.warn : Theme.danger;
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
 export component AppWindow inherits Window {
     title: "dspctl";
-    preferred-width: 1100px;
-    preferred-height: 720px;
-    Text { text: "dspctl"; }
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 320px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-size: 13px;
+    init => {
+        Theme.compact = self.width < 600px;
+    }
+    changed width => {
+        Theme.compact = self.width < 600px;
+    }
+    if !Theme.compact: HorizontalLayout {
+        Rectangle {
+            width: 180px;
+            background: Theme.panel;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                alignment: start;
+                Text {
+                    text: "dspctl";
+                    color: Theme.accent;
+                    font-size: 20px;
+                    font-weight: 800;
+                    height: 44px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                NavButton {
+                    text: "Devices";
+                    page: 0;
+                }
+                NavButton {
+                    text: "Overview";
+                    page: 1;
+                }
+                NavButton {
+                    text: "Channel editor";
+                    page: 2;
+                }
+                NavButton {
+                    text: "Presets";
+                    page: 3;
+                }
+                NavButton {
+                    text: "Device";
+                    page: 4;
+                }
+                NavButton {
+                    text: "Settings";
+                    page: 5;
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.border;
+            }
+        }
+        VerticalLayout {
+            StatusBar { }
+            Pages { }
+        }
+    }
+    if Theme.compact: VerticalLayout {
+        StatusBar { }
+        Pages { }
+        Rectangle {
+            height: 56px;
+            background: Theme.panel;
+            HorizontalLayout {
+                NavButton {
+                    text: "Units";
+                    page: 0;
+                }
+                NavButton {
+                    text: "Mix";
+                    page: 1;
+                }
+                NavButton {
+                    text: "Channel";
+                    page: 2;
+                }
+                NavButton {
+                    text: "Presets";
+                    page: 3;
+                }
+                NavButton {
+                    text: "Device";
+                    page: 4;
+                }
+                NavButton {
+                    text: "Setup";
+                    page: 5;
+                }
+            }
+        }
+    }
+    if Ui.toast-visible: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - (Theme.compact ? 72px : 20px);
+        width: min(parent.width - 24px, 560px);
+        height: tt.preferred-height + 20px;
+        border-radius: 8px;
+        background: Ui.toast-error ? Theme.danger.darker(0.3) : Theme.panel3;
+        border-width: 1px;
+        border-color: Ui.toast-error ? Theme.danger : Theme.border;
+        tt := Text {
+            x: 12px;
+            width: parent.width - 24px;
+            text: Ui.toast;
+            color: #ffffff;
+            font-size: Theme.font;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            clicked => {
+                Ui.toast-visible = false;
+            }
+        }
+    }
+    if Ui.entry-open: EntryDialog { }
+    if Ui.pick-open: PickDialog { }
+    if Ui.confirm-open: ConfirmDialog { }
 }
