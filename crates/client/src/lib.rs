@@ -46,7 +46,11 @@ pub enum Event {
     /// A value was read from (or confirmed by) the unit.
     Value(Key, Value),
     /// A write was echoed with a different value (clamped/refused by the unit).
-    WriteMismatch { key: Key, sent: Value, echoed: Value },
+    WriteMismatch {
+        key: Key,
+        sent: Value,
+        echoed: Value,
+    },
     /// A write was not confirmed after retries.
     WriteFailed(Key),
     Meters(Meters),
@@ -105,7 +109,11 @@ impl Default for ConnectOptions {
 
 /// Connect to a unit. `announcement` (from discovery or a probe) selects the
 /// model; without it the unit is probed first.
-pub async fn connect(addr: SocketAddr, announcement: Option<Announcement>, opts: ConnectOptions) -> Result<UnitHandle> {
+pub async fn connect(
+    addr: SocketAddr,
+    announcement: Option<Announcement>,
+    opts: ConnectOptions,
+) -> Result<UnitHandle> {
     session::connect(addr, announcement, opts).await
 }
 
@@ -123,5 +131,8 @@ pub async fn discover(probe_hosts: &[SocketAddr], duration: Duration) -> Result<
 
 /// Model for an announcement, if dspctl supports it.
 pub fn model_for(a: &Announcement) -> Option<&'static Model> {
-    dspctl_proto::model::MODELS.iter().copied().find(|m| m.matches(a.skin))
+    dspctl_proto::model::MODELS
+        .iter()
+        .copied()
+        .find(|m| m.matches(a.skin))
 }

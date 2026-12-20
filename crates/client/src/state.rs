@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use dspctl_proto::value::Value;
 use dspctl_proto::Key;
+use dspctl_proto::value::Value;
 
 /// Meter snapshot. Values are signed dB as sent by the unit.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]

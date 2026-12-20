@@ -27,18 +27,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use dspctl_proto::frame::{opcode, MAX_REQUEST_LEN};
-use dspctl_proto::key::{access, command, user, Format, MemberId, StructId, OUTPUT_BASE};
-use dspctl_proto::model::{self, status, Kind, Layer, Model};
+use dspctl_proto::frame::{MAX_REQUEST_LEN, opcode};
+use dspctl_proto::key::{Format, MemberId, OUTPUT_BASE, StructId, access, command, user};
+use dspctl_proto::model::{self, Kind, Layer, Model, status};
 use dspctl_proto::value::{self, Value};
 use dspctl_proto::{Announcement, Item, Key, Reply, RequestBuilder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::time::{sleep, sleep_until, timeout, timeout_at, Instant};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
-use crate::{discovery, model_for, ConnectOptions, ConnectionState, Error, Event, Result, State};
+use crate::{ConnectOptions, ConnectionState, Error, Event, Result, State, discovery, model_for};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -81,8 +81,17 @@ pub const PRESET_NUMBER: Key = key(StructId::PRESET_GLOBAL, MemberId::PRESET_NUM
 pub const PRESET_NAME: Key = key(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, 0, 0);
 
 /// Keys read on every (re)connect (docs/protocol.md 7, recommendation).
-pub const BOOTSTRAP_KEYS: [Key; 9] =
-    [SW_VERSION, BUILD_NUMBER, MODEL_FIRMWARE, CURRENT_USER, ACCESS_RIGHTS, HW_STATUS, UNIT_NAME, PRESET_NUMBER, PRESET_NAME];
+pub const BOOTSTRAP_KEYS: [Key; 9] = [
+    SW_VERSION,
+    BUILD_NUMBER,
+    MODEL_FIRMWARE,
+    CURRENT_USER,
+    ACCESS_RIGHTS,
+    HW_STATUS,
+    UNIT_NAME,
+    PRESET_NUMBER,
+    PRESET_NAME,
+];
 
 /// Command key `(11,26,0,code)`.
 pub const fn command_key(code: u8) -> Key {
@@ -113,7 +122,8 @@ pub fn is_once(k: &Key) -> bool {
 /// Keys never cached or published (pulses and typed secrets).
 fn is_private(k: &Key) -> bool {
     k.struct_id == StructId::COMMAND
-        || (k.struct_id == StructId::GLOBAL && matches!(k.member_id, MemberId::CHECK_PASSWORD | MemberId::CHECK_PIN))
+        || (k.struct_id == StructId::GLOBAL
+            && matches!(k.member_id, MemberId::CHECK_PASSWORD | MemberId::CHECK_PIN))
 }
 
 /// GET substitutions of the vendor (docs/protocol.md 3.3).
@@ -134,8 +144,12 @@ fn wire_get_key(k: Key) -> Key {
 /// Returns the wire bytes and the value as the unit should echo it.
 pub fn encode_text(s: &str, len: usize) -> (Vec<u8>, Value) {
     const EXTRA: &str = "#$%&*\"+!?/-_.,^@<>=;:{}[]|() ";
-    let mut b: Vec<u8> =
-        s.chars().filter(|c| c.is_ascii_alphanumeric() || EXTRA.contains(*c)).map(|c| c as u8).take(len).collect();
+    let mut b: Vec<u8> = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || EXTRA.contains(*c))
+        .map(|c| c as u8)
+        .take(len)
+        .collect();
     let norm = String::from_utf8_lossy(&b).trim_end().to_string();
     b.resize(len, b' ');
     (b, Value::Str(norm))
@@ -257,7 +271,10 @@ pub struct UnitHandle {
 
 impl std::fmt::Debug for UnitHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UnitHandle").field("addr", &self.sh.addr).field("mac", &self.sh.announcement.mac).finish()
+        f.debug_struct("UnitHandle")
+            .field("addr", &self.sh.addr)
+            .field("mac", &self.sh.announcement.mac)
+            .finish()
     }
 }
 
@@ -336,8 +353,12 @@ impl UnitHandle {
     /// re-read everything.
     pub async fn recall_preset(&self, n: u8) -> Result<()> {
         self.check_preset_slot(n)?;
-        if let Some(name) = self.state().text(&key(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0)) {
-            let empty = name.eq_ignore_ascii_case("empty") || name.eq_ignore_ascii_case("empty preset");
+        if let Some(name) =
+            self.state()
+                .text(&key(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0))
+        {
+            let empty =
+                name.eq_ignore_ascii_case("empty") || name.eq_ignore_ascii_case("empty preset");
             let rights = self.state().int(&ACCESS_RIGHTS).unwrap_or(0) as u32;
             if empty && rights & access::LOAD_EMPTY_PRESET == 0 {
                 return Err(refused(format!("preset {n} is empty")));
@@ -353,13 +374,17 @@ impl UnitHandle {
     pub async fn store_preset(&self, n: u8, name: Option<&str>) -> Result<()> {
         self.check_preset_slot(n)?;
         let st = self.state();
-        let ro = st.int(&STARTUP_PRESET).map(|v| (v >> 8) & 0xFF).unwrap_or(0);
+        let ro = st
+            .int(&STARTUP_PRESET)
+            .map(|v| (v >> 8) & 0xFF)
+            .unwrap_or(0);
         let level = st.int(&CURRENT_USER).unwrap_or(i64::from(user::LOCKED));
         if level > i64::from(user::DEVELOPER) && i64::from(n) <= ro {
             return Err(refused(format!("preset {n} is read-only (slots 1..={ro})")));
         }
         if let Some(name) = name {
-            self.set_confirmed(PRESET_NAME, Value::Str(name.to_string())).await?;
+            self.set_confirmed(PRESET_NAME, Value::Str(name.to_string()))
+                .await?;
         }
         self.select_preset(n).await?;
         self.command(command::SAVE_PRESET).await?;
@@ -369,11 +394,16 @@ impl UnitHandle {
     /// Send one allowed command pulse (standby, wake, locate, ...). Sent
     /// exactly once; any echo confirms it.
     pub async fn command(&self, code: u8) -> Result<()> {
-        self.set_confirmed(command_key(code), Value::Int(1)).await.map(|_| ())
+        self.set_confirmed(command_key(code), Value::Int(1))
+            .await
+            .map(|_| ())
     }
     /// Log in by writing CHECK_PASSWORD, then re-read user level and rights.
     pub async fn login(&self, password: &str) -> Result<()> {
-        match self.write_wait(CHECK_PASSWORD, Value::Str(password.to_string()), true).await? {
+        match self
+            .write_wait(CHECK_PASSWORD, Value::Str(password.to_string()), true)
+            .await?
+        {
             Outcome::Echoed(_) | Outcome::NoEcho => {}
             Outcome::Lost => return Err(Error::Timeout),
             Outcome::Closed => return Err(Error::Closed),
@@ -393,7 +423,9 @@ impl UnitHandle {
         let dhcp = ip.is_unspecified() && mask.is_unspecified();
         if !dhcp {
             if ip.is_unspecified() || mask.is_unspecified() {
-                return Err(refused("IP and mask must both be 0.0.0.0 (DHCP) or both set"));
+                return Err(refused(
+                    "IP and mask must both be 0.0.0.0 (DHCP) or both set",
+                ));
             }
             if ip.octets()[3] > 223 {
                 return Err(refused("last octet of the IP must be <= 223"));
@@ -423,10 +455,14 @@ impl UnitHandle {
         self.read_wait(&[HW_STATUS]).await?;
         let cur = self.state().int(&HW_STATUS).ok_or(Error::Timeout)? as u32;
         if cur & status::PREPARE_FOR_FIRMWARE_UPDATE != 0 {
-            return Err(refused("unit reports the firmware-update flag; not touching status"));
+            return Err(refused(
+                "unit reports the firmware-update flag; not touching status",
+            ));
         }
         let new = (cur & status::READ_ONLY_MASK) | ((cur | set) & !clear & !status::READ_ONLY_MASK);
-        self.confirmed(HW_STATUS, Value::Int(i64::from(new)), true).await.map(|_| ())
+        self.confirmed(HW_STATUS, Value::Int(i64::from(new)), true)
+            .await
+            .map(|_| ())
     }
     pub async fn close(&self) {
         let (tx, rx) = oneshot::channel();
@@ -443,15 +479,22 @@ impl UnitHandle {
 
     fn check_preset_slot(&self, n: u8) -> Result<()> {
         if n == 0 || n > self.sh.model.presets {
-            return Err(refused(format!("preset {n} out of range 1..={}", self.sh.model.presets)));
+            return Err(refused(format!(
+                "preset {n} out of range 1..={}",
+                self.sh.model.presets
+            )));
         }
         Ok(())
     }
 
     async fn select_preset(&self, n: u8) -> Result<()> {
-        let echo = self.set_confirmed(PRESET_NUMBER, Value::Int(i64::from(n))).await?;
+        let echo = self
+            .set_confirmed(PRESET_NUMBER, Value::Int(i64::from(n)))
+            .await?;
         if echo != Value::Int(i64::from(n)) {
-            return Err(refused(format!("unit selected preset {echo} instead of {n}")));
+            return Err(refused(format!(
+                "unit selected preset {echo} instead of {n}"
+            )));
         }
         Ok(())
     }
@@ -469,15 +512,20 @@ impl UnitHandle {
                 | StructId::MUTE
                 | StructId::FIR
                 | StructId::FIR_BLOCK
-        ) || (matches!(k.struct_id, StructId::HPF | StructId::LPF) && matches!(k.member_id, MemberId::GAIN | MemberId::Q));
+        ) || (matches!(k.struct_id, StructId::HPF | StructId::LPF)
+            && matches!(k.member_id, MemberId::GAIN | MemberId::Q));
         let m = self.sh.model;
-        let valid = k.channel < m.inputs || (k.channel >= OUTPUT_BASE && k.channel < OUTPUT_BASE + m.outputs);
+        let valid = k.channel < m.inputs
+            || (k.channel >= OUTPUT_BASE && k.channel < OUTPUT_BASE + m.outputs);
         if excluded || !valid {
             return None;
         }
         let first = k.channel & !1;
         let link = key(StructId::LINK, MemberId::LINK, first, 2);
-        (self.state().int(&link) == Some(1)).then_some(Key { channel: k.channel ^ 1, ..*k })
+        (self.state().int(&link) == Some(1)).then_some(Key {
+            channel: k.channel ^ 1,
+            ..*k
+        })
     }
 
     /// Validate a write and encode it. `internal` unlocks keys that are only
@@ -512,7 +560,10 @@ impl UnitHandle {
             && p.def.layer == Layer::Speaker
             && !sh.opts.installer_mode
         {
-            return Err(refused(format!("{} ({k}) is a speaker-layer setting; installer mode required", p.def.id)));
+            return Err(refused(format!(
+                "{} ({k}) is a speaker-layer setting; installer mode required",
+                p.def.id
+            )));
         }
         let fmt = k.member_id.format();
         match (fmt, v) {
@@ -538,7 +589,11 @@ impl UnitHandle {
                     let cur = lock(&sh.state).int(&k);
                     match cur {
                         Some(c) if (c ^ raw) & !0xFF == 0 => {}
-                        _ => return Err(refused("startup preset: only the low byte may change (read it first)")),
+                        _ => {
+                            return Err(refused(
+                                "startup preset: only the low byte may change (read it first)",
+                            ));
+                        }
                     }
                 }
                 Ok((Value::Int(raw), value::encode(fmt, &Value::Int(raw))))
@@ -546,12 +601,24 @@ impl UnitHandle {
         }
     }
 
-    fn queue(&self, k: Key, value: Value, bytes: Vec<u8>, waiter: Option<oneshot::Sender<Outcome>>) -> Result<u64> {
+    fn queue(
+        &self,
+        k: Key,
+        value: Value,
+        bytes: Vec<u8>,
+        waiter: Option<oneshot::Sender<Outcome>>,
+    ) -> Result<u64> {
         if is_once(&k) && self.connection_state() != ConnectionState::Connected {
             return Err(refused("not connected"));
         }
         let id = self.sh.next_write_id.fetch_add(1, Ordering::Relaxed);
-        self.send(Cmd::Write(WriteReq { id, key: k, value, bytes, waiter }))?;
+        self.send(Cmd::Write(WriteReq {
+            id,
+            key: k,
+            value,
+            bytes,
+            waiter,
+        }))?;
         Ok(id)
     }
 
@@ -578,7 +645,11 @@ impl UnitHandle {
     }
 }
 
-pub(crate) async fn connect(addr: SocketAddr, announcement: Option<Announcement>, opts: ConnectOptions) -> Result<UnitHandle> {
+pub(crate) async fn connect(
+    addr: SocketAddr,
+    announcement: Option<Announcement>,
+    opts: ConnectOptions,
+) -> Result<UnitHandle> {
     let ann = match announcement {
         Some(a) => a,
         None => discovery::probe(addr, PROBE_TIMEOUT).await?,
@@ -667,7 +738,9 @@ enum Parsed {
 /// `DDW`/`DDN`/`DDM`/`DDC`, reassembles `DDW` frames by their length field.
 /// A NACK clears the buffer (no data reply follows it for this request).
 fn parse(buf: &mut Vec<u8>) -> Option<Parsed> {
-    let pos = buf.windows(3).position(|w| w[0] == b'D' && w[1] == b'D' && matches!(w[2], b'W' | b'N' | b'M' | b'C'));
+    let pos = buf
+        .windows(3)
+        .position(|w| w[0] == b'D' && w[1] == b'D' && matches!(w[2], b'W' | b'N' | b'M' | b'C'));
     let Some(pos) = pos else {
         let keep = buf.len().min(2);
         let drop = buf.len() - keep;
@@ -720,7 +793,11 @@ struct Session {
 }
 
 impl Session {
-    fn new(sh: Arc<Shared>, rx: mpsc::UnboundedReceiver<Cmd>, connect_tx: oneshot::Sender<Result<()>>) -> Self {
+    fn new(
+        sh: Arc<Shared>,
+        rx: mpsc::UnboundedReceiver<Cmd>,
+        connect_tx: oneshot::Sender<Result<()>>,
+    ) -> Self {
         Self {
             sh,
             rx,
@@ -746,7 +823,11 @@ impl Session {
         let mut backoff = BACKOFF_MIN;
         let mut first = true;
         loop {
-            self.sh.set_conn(if first { ConnectionState::Connecting } else { ConnectionState::Reconnecting });
+            self.sh.set_conn(if first {
+                ConnectionState::Connecting
+            } else {
+                ConnectionState::Reconnecting
+            });
             let res = self.open(first).await;
             match res {
                 Ok(mut s) => {
@@ -813,10 +894,15 @@ impl Session {
         if !first {
             let a = discovery::probe(addr, PROBE_TIMEOUT).await?;
             if a.mac != self.sh.announcement.mac {
-                return Err(Error::Unsupported(format!("a different unit ({}) now answers at {addr}", a.mac)));
+                return Err(Error::Unsupported(format!(
+                    "a different unit ({}) now answers at {addr}",
+                    a.mac
+                )));
             }
         }
-        let s = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await.map_err(|_| Error::Timeout)??;
+        let s = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| Error::Timeout)??;
         s.set_nodelay(true).ok();
         Ok(s)
     }
@@ -864,7 +950,11 @@ impl Session {
                 Some(f) => f,
                 None => {
                     let o = &self.sh.opts;
-                    let iv = if self.want_meters { o.meter_interval } else { o.idle_interval };
+                    let iv = if self.want_meters {
+                        o.meter_interval
+                    } else {
+                        o.idle_interval
+                    };
                     tokio::select! {
                         c = self.rx.recv() => {
                             match c {
@@ -906,7 +996,9 @@ impl Session {
             while let Some(p) = parse(&mut self.rxbuf) {
                 match p {
                     Parsed::Reply(r) if r.pc_id == self.my_id => return Some(r),
-                    Parsed::Reply(r) => tracing::debug!("stale reply {} (expecting {})", r.pc_id, self.my_id),
+                    Parsed::Reply(r) => {
+                        tracing::debug!("stale reply {} (expecting {})", r.pc_id, self.my_id)
+                    }
                     Parsed::Nack => {
                         nacks += 1;
                         if nacks > NACK_RESENDS {
@@ -952,7 +1044,11 @@ impl Session {
             }
             Cmd::Write(req) => self.add_write(req),
             Cmd::Cancel(id) => {
-                if let Some(i) = self.writes.iter().position(|w| !w.in_flight && w.ids.contains(&id)) {
+                if let Some(i) = self
+                    .writes
+                    .iter()
+                    .position(|w| !w.in_flight && w.ids.contains(&id))
+                {
                     let w = &mut self.writes[i];
                     w.ids.retain(|x| *x != id);
                     if w.ids.is_empty() {
@@ -964,7 +1060,9 @@ impl Session {
             Cmd::ClearDsp => {
                 lock(&self.sh.state).values.retain(|k, _| {
                     k.struct_id == StructId::GLOBAL
-                        || (k.struct_id == StructId::PRESET_GLOBAL && k.member_id == MemberId::SHORT_NAME && k.channel > 0)
+                        || (k.struct_id == StructId::PRESET_GLOBAL
+                            && k.member_id == MemberId::SHORT_NAME
+                            && k.channel > 0)
                 });
             }
             Cmd::Close(_) => unreachable!("handled by the caller"),
@@ -972,7 +1070,11 @@ impl Session {
     }
 
     fn add_write(&mut self, r: WriteReq) {
-        if let Some(w) = self.writes.iter_mut().find(|w| !w.in_flight && w.key == r.key) {
+        if let Some(w) = self
+            .writes
+            .iter_mut()
+            .find(|w| !w.in_flight && w.key == r.key)
+        {
             w.value = r.value;
             w.bytes = r.bytes;
             w.attempts = 0;
@@ -1000,13 +1102,20 @@ impl Session {
             }
             let g = self.gets.entry(k).or_insert_with(|| {
                 self.get_order.push_back(k);
-                PendingGet { retries: 0, notify: false, in_flight: false }
+                PendingGet {
+                    retries: 0,
+                    notify: false,
+                    in_flight: false,
+                }
             });
             g.notify |= notify;
             set.insert(k);
         }
         if let Some(kind) = kind {
-            self.batches.push(Batch { remaining: set, kind });
+            self.batches.push(Batch {
+                remaining: set,
+                kind,
+            });
             self.check_batches();
         }
     }
@@ -1014,7 +1123,12 @@ impl Session {
     fn queue_refresh(&mut self) {
         self.last_refresh = Instant::now();
         let mut keys = vec![HW_STATUS, CURRENT_USER];
-        keys.extend(self.sh.model.channels().map(|ch| key(StructId::MUTE, MemberId::MUTE, ch, 0)));
+        keys.extend(
+            self.sh
+                .model
+                .channels()
+                .map(|ch| key(StructId::MUTE, MemberId::MUTE, ch, 0)),
+        );
         self.queue_gets(&keys, false, None);
     }
 
@@ -1045,7 +1159,9 @@ impl Session {
         if !once {
             let mut wire = HashSet::new();
             for k in &self.get_order {
-                let Some(g) = self.gets.get_mut(k) else { continue };
+                let Some(g) = self.gets.get_mut(k) else {
+                    continue;
+                };
                 let wk = wire_get_key(*k);
                 if wire.contains(&wk) {
                     g.in_flight = true;
@@ -1122,7 +1238,9 @@ impl Session {
                         }
                     }
                     opcode::RSP => {
-                        let Some((k, vb)) = f.key_value() else { continue };
+                        let Some((k, vb)) = f.key_value() else {
+                            continue;
+                        };
                         if matches!(k.struct_id, StructId::FIR | StructId::FIR_BLOCK) {
                             continue;
                         }
@@ -1139,7 +1257,10 @@ impl Session {
         }
         if meters_changed {
             let now = Instant::now();
-            if self.last_meter_event.is_none_or(|t| now - t >= METER_EVENT_MIN) {
+            if self
+                .last_meter_event
+                .is_none_or(|t| now - t >= METER_EVENT_MIN)
+            {
                 self.last_meter_event = Some(now);
                 let m = lock(&self.sh.state).meters.clone();
                 self.sh.emit(Event::Meters(m));
@@ -1149,7 +1270,9 @@ impl Session {
         let echoes: HashMap<Key, Value> = rsps.iter().cloned().collect();
 
         // Writes carried by this frame.
-        let (in_flight, queued): (Vec<_>, Vec<_>) = std::mem::take(&mut self.writes).into_iter().partition(|w| w.in_flight);
+        let (in_flight, queued): (Vec<_>, Vec<_>) = std::mem::take(&mut self.writes)
+            .into_iter()
+            .partition(|w| w.in_flight);
         self.writes = queued;
         let confirmed: HashSet<Key> = in_flight.iter().map(|w| w.key).collect();
         let mut retry = Vec::new();
@@ -1160,7 +1283,11 @@ impl Session {
                 Some(echo) => {
                     if !is_private(&w.key) && superseded.is_none() {
                         if !values_match(&w.key, &w.value, echo) {
-                            self.sh.emit(Event::WriteMismatch { key: w.key, sent: w.value.clone(), echoed: echo.clone() });
+                            self.sh.emit(Event::WriteMismatch {
+                                key: w.key,
+                                sent: w.value.clone(),
+                                echoed: echo.clone(),
+                            });
                         }
                         self.store(w.key, echo.clone(), true);
                     }
@@ -1227,7 +1354,9 @@ impl Session {
     }
 
     fn check_batches(&mut self) {
-        let (finished, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches).into_iter().partition(|b| b.remaining.is_empty());
+        let (finished, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
+            .into_iter()
+            .partition(|b| b.remaining.is_empty());
         self.batches = open;
         for b in finished {
             match b.kind {
@@ -1246,11 +1375,17 @@ impl Session {
         let mf = lock(&self.sh.state).int(&MODEL_FIRMWARE);
         match mf {
             Some(v) if !m.model_firmware.contains(&v) => {
-                self.fatal = Some(Error::Unsupported(format!("{} model firmware {v}", self.sh.announcement.skin_id())));
+                self.fatal = Some(Error::Unsupported(format!(
+                    "{} model firmware {v}",
+                    self.sh.announcement.skin_id()
+                )));
                 return;
             }
             None => {
-                tracing::warn!("{}: unit did not report MODEL_FIRMWARE; session is read-only", self.sh.addr);
+                tracing::warn!(
+                    "{}: unit did not report MODEL_FIRMWARE; session is read-only",
+                    self.sh.addr
+                );
                 self.sh.read_only.store(true, Ordering::Relaxed);
             }
             _ => {}
@@ -1279,7 +1414,15 @@ mod tests {
 
     #[test]
     fn parse_skips_garbage_and_handles_split() {
-        let r = Reply { header: [0; 4], pc_id: 3, hw_id: 0, fragments: vec![Fragment { opcode: opcode::RSP, data: vec![7, 14, 0, 0, 1] }] };
+        let r = Reply {
+            header: [0; 4],
+            pc_id: 3,
+            hw_id: 0,
+            fragments: vec![Fragment {
+                opcode: opcode::RSP,
+                data: vec![7, 14, 0, 0, 1],
+            }],
+        };
         let enc = r.encode();
         let mut buf = b"xxD".to_vec();
         assert!(parse(&mut buf).is_none());

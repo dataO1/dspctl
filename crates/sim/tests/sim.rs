@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use dspctl_proto::frame::opcode;
 use dspctl_proto::key::{command, user};
-use dspctl_proto::{announce, Announcement, Item, Key, MemberId as M, Reply, RequestBuilder, StructId as S};
+use dspctl_proto::{
+    Announcement, Item, Key, MemberId as M, Reply, RequestBuilder, StructId as S, announce,
+};
 use dspctl_sim::{MeterFrame, SimConfig, SimHandle, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -17,7 +19,9 @@ fn k(s: u8, m: u8, c: u8, i: u8) -> Key {
 }
 
 fn hex(s: &str) -> Vec<u8> {
-    s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    s.split_whitespace()
+        .map(|b| u8::from_str_radix(b, 16).unwrap())
+        .collect()
 }
 
 async fn sim(cfg: SimConfig) -> (SimHandle, TcpStream) {
@@ -28,12 +32,18 @@ async fn sim(cfg: SimConfig) -> (SimHandle, TcpStream) {
 
 async fn read_reply_bytes(s: &mut TcpStream) -> Vec<u8> {
     let mut head = [0u8; 10];
-    timeout(T, s.read_exact(&mut head)).await.expect("reply timeout").unwrap();
+    timeout(T, s.read_exact(&mut head))
+        .await
+        .expect("reply timeout")
+        .unwrap();
     assert_eq!(&head[..3], b"DDW", "{head:02x?}");
     let len = Reply::frame_len(&head).unwrap();
     let mut f = head.to_vec();
     f.resize(len, 0);
-    timeout(T, s.read_exact(&mut f[10..])).await.expect("reply body timeout").unwrap();
+    timeout(T, s.read_exact(&mut f[10..]))
+        .await
+        .expect("reply body timeout")
+        .unwrap();
     f
 }
 
@@ -49,14 +59,22 @@ async fn req(s: &mut TcpStream, items: Vec<Item>, id: u8) -> Reply {
 }
 
 fn rsps(r: &Reply) -> Vec<(Key, Vec<u8>)> {
-    r.fragments.iter().filter(|f| f.opcode == opcode::RSP).map(|f| {
-        let (k, v) = f.key_value().unwrap();
-        (k, v.to_vec())
-    }).collect()
+    r.fragments
+        .iter()
+        .filter(|f| f.opcode == opcode::RSP)
+        .map(|f| {
+            let (k, v) = f.key_value().unwrap();
+            (k, v.to_vec())
+        })
+        .collect()
 }
 
 fn rsp_of(r: &Reply, key: Key) -> Vec<u8> {
-    rsps(r).into_iter().find(|(kk, _)| *kk == key).map(|(_, v)| v).unwrap_or_else(|| panic!("no RSP for {key} in {r:?}"))
+    rsps(r)
+        .into_iter()
+        .find(|(kk, _)| *kk == key)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| panic!("no RSP for {key} in {r:?}"))
 }
 
 fn ops(r: &Reply) -> Vec<u8> {
@@ -81,7 +99,13 @@ fn name16(s: &str) -> Vec<u8> {
     b
 }
 
-const METERS: [u8; 5] = [opcode::VU_DATA_IN, opcode::VU_DATA_OUT, opcode::GR_DATA_IN, opcode::GR_DATA_OUT, opcode::ADC];
+const METERS: [u8; 5] = [
+    opcode::VU_DATA_IN,
+    opcode::VU_DATA_OUT,
+    opcode::GR_DATA_IN,
+    opcode::GR_DATA_OUT,
+    opcode::ADC,
+];
 
 #[tokio::test]
 async fn probe_returns_announcement() {
@@ -123,15 +147,24 @@ async fn get_input_gain_returns_rsp_only() {
 }
 
 fn doc_cfg() -> SimConfig {
-    SimConfig { fixed_meters: Some(MeterFrame::DOC_EXAMPLE), ..SimConfig::local() }
+    SimConfig {
+        fixed_meters: Some(MeterFrame::DOC_EXAMPLE),
+        ..SimConfig::local()
+    }
 }
 
 /// protocol.md 8 E3: byte-exact with E3-style meters in GET replies.
 #[tokio::test]
 async fn e3_get_input_gain_byte_exact() {
-    let (h, mut s) = sim(SimConfig { meters_in_get_replies: true, ..doc_cfg() }).await;
+    let (h, mut s) = sim(SimConfig {
+        meters_in_get_replies: true,
+        ..doc_cfg()
+    })
+    .await;
     h.set_value(k(0, 0, 0, 0), Value::Int(-1100));
-    s.write_all(&hex("00 0b 44 4a ea 2a 62 d7 7b 2a 09 fd 00 ff 02 82")).await.unwrap();
+    s.write_all(&hex("00 0b 44 4a ea 2a 62 d7 7b 2a 09 fd 00 ff 02 82"))
+        .await
+        .unwrap();
     let want = hex(
         "44 44 57 00 00 00 00 02 00 27 e8 2b c0 78 d5 85 61 11 26 10 6d 30 63 34 4d 2b 36 5a 17 2d \
          7b ea d3 b1 53 80 1b 58 17 56 f3 01 36 22 e9 d6 d6 de f8",
@@ -234,10 +267,16 @@ async fn output_limiter_is_clamped() {
 async fn peq_freq_set_get() {
     let (h, mut s) = sim(SimConfig::local()).await;
     let key = k(5, 1, 128, 2);
-    assert_eq!(rsp_of(&req(&mut s, vec![get(key)], 1).await, key), 80u16.to_be_bytes());
+    assert_eq!(
+        rsp_of(&req(&mut s, vec![get(key)], 1).await, key),
+        80u16.to_be_bytes()
+    );
     let r = req(&mut s, vec![set(key, 1234u16.to_be_bytes())], 2).await;
     assert_eq!(rsp_of(&r, key), 1234u16.to_be_bytes());
-    assert_eq!(rsp_of(&req(&mut s, vec![get(key)], 3).await, key), 1234u16.to_be_bytes());
+    assert_eq!(
+        rsp_of(&req(&mut s, vec![get(key)], 3).await, key),
+        1234u16.to_be_bytes()
+    );
     // Out-of-range frequency is clamped to 20..20000.
     let r = req(&mut s, vec![set(key, 30000u16.to_be_bytes())], 4).await;
     assert_eq!(rsp_of(&r, key), 20000u16.to_be_bytes());
@@ -249,34 +288,91 @@ async fn preset_store_and_recall() {
     let (h, mut s) = sim(SimConfig::local()).await;
     let gain = k(0, 0, 1, 0);
     let slot7 = k(9, 16, 7, 0);
-    assert_eq!(rsp_of(&req(&mut s, vec![get(slot7)], 1).await, slot7), name16("Empty"));
+    assert_eq!(
+        rsp_of(&req(&mut s, vec![get(slot7)], 1).await, slot7),
+        name16("Empty")
+    );
     req(&mut s, vec![set(gain, s16(-600))], 2).await;
-    assert_eq!(h.value(k(13, 35, 0, 0)).unwrap().as_int().unwrap() & 0x200, 0x200);
-    req(&mut s, vec![set(k(9, 18, 0, 0), 7u32.to_be_bytes()), set(k(9, 16, 0, 0), name16("Club Night"))], 3).await;
-    let r = req(&mut s, vec![set(k(11, 26, 0, command::SAVE_PRESET), [1])], 4).await;
+    assert_eq!(
+        h.value(k(13, 35, 0, 0)).unwrap().as_int().unwrap() & 0x200,
+        0x200
+    );
+    req(
+        &mut s,
+        vec![
+            set(k(9, 18, 0, 0), 7u32.to_be_bytes()),
+            set(k(9, 16, 0, 0), name16("Club Night")),
+        ],
+        3,
+    )
+    .await;
+    let r = req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::SAVE_PRESET), [1])],
+        4,
+    )
+    .await;
     assert_eq!(rsp_of(&r, k(11, 26, 0, 2)), vec![1]);
-    assert_eq!(rsp_of(&req(&mut s, vec![get(slot7)], 5).await, slot7), name16("Club Night"));
+    assert_eq!(
+        rsp_of(&req(&mut s, vec![get(slot7)], 5).await, slot7),
+        name16("Club Night")
+    );
     // Change state, then recall slot 7.
-    req(&mut s, vec![set(gain, s16(300)), set(k(9, 16, 0, 0), name16("scratch"))], 6).await;
+    req(
+        &mut s,
+        vec![set(gain, s16(300)), set(k(9, 16, 0, 0), name16("scratch"))],
+        6,
+    )
+    .await;
     req(&mut s, vec![set(k(9, 18, 0, 0), 7u32.to_be_bytes())], 7).await;
-    let r = req(&mut s, vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])], 8).await;
+    let r = req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])],
+        8,
+    )
+    .await;
     assert_eq!(rsp_of(&r, k(11, 26, 0, 1)), vec![1]);
     assert_eq!(h.value(gain), Some(Value::Int(-600)));
-    assert_eq!(h.value(k(9, 16, 0, 0)), Some(Value::Str("Club Night".into())));
-    assert_eq!(h.value(k(13, 35, 0, 0)).unwrap().as_int().unwrap() & 0x200, 0);
+    assert_eq!(
+        h.value(k(9, 16, 0, 0)),
+        Some(Value::Str("Club Night".into()))
+    );
+    assert_eq!(
+        h.value(k(13, 35, 0, 0)).unwrap().as_int().unwrap() & 0x200,
+        0
+    );
     h.shutdown().await;
 }
 
 #[tokio::test]
 async fn standby_sets_status_bit_and_floors_meters() {
     let (h, mut s) = sim(SimConfig::local()).await;
-    let r = req(&mut s, vec![set(k(11, 26, 0, command::GOTO_STANDBY), [1])], 1).await;
+    let r = req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::GOTO_STANDBY), [1])],
+        1,
+    )
+    .await;
     assert_eq!(rsp_of(&r, k(11, 26, 0, 4)), vec![1]);
-    let st = rsp_of(&req(&mut s, vec![get(k(13, 35, 0, 0))], 2).await, k(13, 35, 0, 0));
+    let st = rsp_of(
+        &req(&mut s, vec![get(k(13, 35, 0, 0))], 2).await,
+        k(13, 35, 0, 0),
+    );
     assert_eq!(u32::from_be_bytes(st.try_into().unwrap()) & 0x4, 0x4);
     let r = req(&mut s, vec![], 3).await;
-    assert!(r.fragments[0].data.iter().chain(&r.fragments[1].data).all(|&b| b as i8 == -128));
-    req(&mut s, vec![set(k(11, 26, 0, command::EXIT_STANDBY), [1])], 4).await;
+    assert!(
+        r.fragments[0]
+            .data
+            .iter()
+            .chain(&r.fragments[1].data)
+            .all(|&b| b as i8 == -128)
+    );
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::EXIT_STANDBY), [1])],
+        4,
+    )
+    .await;
     assert_eq!(h.value(k(13, 35, 0, 0)).unwrap().as_int().unwrap() & 0x4, 0);
     h.shutdown().await;
 }
@@ -284,7 +380,12 @@ async fn standby_sets_status_bit_and_floors_meters() {
 #[tokio::test]
 async fn forbidden_command_is_violation_without_effect() {
     let (h, mut s) = sim(SimConfig::local()).await;
-    let r = req(&mut s, vec![set(k(11, 26, 0, command::CLEAR_USER_PRESETS), [1])], 1).await;
+    let r = req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::CLEAR_USER_PRESETS), [1])],
+        1,
+    )
+    .await;
     assert_eq!(rsp_of(&r, k(11, 26, 0, 27)), vec![0]);
     assert_eq!(h.violations().len(), 1);
     assert_eq!(h.value(k(9, 16, 2, 0)), Some(Value::Str("Preset 2".into())));
@@ -302,7 +403,12 @@ async fn forbidden_command_is_violation_without_effect() {
     s.write_all(&fac).await.unwrap();
     Reply::decode(&read_reply_bytes(&mut s).await).unwrap();
     assert_eq!(h.value(k(0, 0, 0, 0)), Some(Value::Int(0)));
-    req(&mut s, vec![set(k(13, 35, 0, 0), 0x7801u32.to_be_bytes())], 4).await;
+    req(
+        &mut s,
+        vec![set(k(13, 35, 0, 0), 0x7801u32.to_be_bytes())],
+        4,
+    )
+    .await;
     assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7001)));
     assert_eq!(h.violations().len(), 4, "{:?}", h.violations());
     h.shutdown().await;
@@ -368,7 +474,11 @@ async fn bad_checksum_gets_ddn() {
 
 #[tokio::test]
 async fn login_changes_current_user() {
-    let (h, mut s) = sim(SimConfig { start_locked: true, ..SimConfig::local() }).await;
+    let (h, mut s) = sim(SimConfig {
+        start_locked: true,
+        ..SimConfig::local()
+    })
+    .await;
     let cu = k(13, 38, 0, 0);
     let pw = |p: &str| {
         let mut b = p.as_bytes().to_vec();
@@ -391,7 +501,16 @@ async fn login_changes_current_user() {
 #[tokio::test]
 async fn get_substitution_extras() {
     let (h, mut s) = sim(SimConfig::local()).await;
-    let r = req(&mut s, vec![get(k(13, 30, 0, 0)), get(k(13, 33, 0, 0)), get(k(13, 38, 0, 0))], 1).await;
+    let r = req(
+        &mut s,
+        vec![
+            get(k(13, 30, 0, 0)),
+            get(k(13, 33, 0, 0)),
+            get(k(13, 38, 0, 0)),
+        ],
+        1,
+    )
+    .await;
     let keys: Vec<Key> = rsps(&r).into_iter().map(|(k, _)| k).collect();
     for want in [(13, 51), (13, 48), (13, 49), (13, 53), (13, 50), (13, 37)] {
         assert!(keys.contains(&k(want.0, want.1, 0, 0)), "missing {want:?}");
@@ -422,7 +541,13 @@ async fn legacy_framed_request_is_answered() {
 
 #[tokio::test]
 async fn split_replies_fault() {
-    let cfg = SimConfig { faults: dspctl_sim::Faults { split_replies: true, ..Default::default() }, ..SimConfig::local() };
+    let cfg = SimConfig {
+        faults: dspctl_sim::Faults {
+            split_replies: true,
+            ..Default::default()
+        },
+        ..SimConfig::local()
+    };
     let (h, mut s) = sim(cfg).await;
     for id in 1..4 {
         let r = req(&mut s, vec![get(k(14, 16, 0, 0))], id).await;
@@ -433,7 +558,11 @@ async fn split_replies_fault() {
 
 #[tokio::test]
 async fn enforce_rights_rejects_writes() {
-    let cfg = SimConfig { start_locked: true, enforce_rights: true, ..SimConfig::local() };
+    let cfg = SimConfig {
+        start_locked: true,
+        enforce_rights: true,
+        ..SimConfig::local()
+    };
     let (h, mut s) = sim(cfg).await;
     let r = req(&mut s, vec![set(k(0, 0, 0, 0), s16(-500))], 1).await;
     assert_eq!(rsp_of(&r, k(0, 0, 0, 0)), s16(0));
@@ -451,15 +580,29 @@ async fn state_file_persists() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("state.json");
     let _ = std::fs::remove_file(&path);
-    let cfg = SimConfig { state_file: Some(path.clone()), ..SimConfig::local() };
+    let cfg = SimConfig {
+        state_file: Some(path.clone()),
+        ..SimConfig::local()
+    };
     let (h, mut s) = sim(cfg.clone()).await;
     req(&mut s, vec![set(k(14, 16, 0, 0), name16("Kick"))], 1).await;
-    req(&mut s, vec![set(k(9, 18, 0, 0), 9u32.to_be_bytes()), set(k(11, 26, 0, 2), [1])], 2).await;
+    req(
+        &mut s,
+        vec![
+            set(k(9, 18, 0, 0), 9u32.to_be_bytes()),
+            set(k(11, 26, 0, 2), [1]),
+        ],
+        2,
+    )
+    .await;
     drop(s);
     h.shutdown().await;
     let (h, _s) = sim(cfg).await;
     assert_eq!(h.value(k(14, 16, 0, 0)), Some(Value::Str("Kick".into())));
-    assert_eq!(h.value(k(9, 16, 9, 0)), Some(Value::Str("Factory Default".into())));
+    assert_eq!(
+        h.value(k(9, 16, 9, 0)),
+        Some(Value::Str("Factory Default".into()))
+    );
     h.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -480,12 +623,21 @@ async fn replies_fit_the_vendor_receive_buffer() {
     use dspctl_proto::frame::{Item, RequestBuilder};
     use dspctl_proto::key::{Key, MemberId, StructId};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let sim = dspctl_sim::spawn(dspctl_sim::SimConfig::local()).await.unwrap();
-    let mut s = tokio::net::TcpStream::connect(sim.local_addr()).await.unwrap();
+    let sim = dspctl_sim::spawn(dspctl_sim::SimConfig::local())
+        .await
+        .unwrap();
+    let mut s = tokio::net::TcpStream::connect(sim.local_addr())
+        .await
+        .unwrap();
     // 100 GETs of 16-byte names: far more than 1280 bytes of answers.
     let mut b = RequestBuilder::new();
     for n in 1..=100u8 {
-        b.push(Item::Get(Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0)));
+        b.push(Item::Get(Key::new(
+            StructId::PRESET_GLOBAL,
+            MemberId::SHORT_NAME,
+            n,
+            0,
+        )));
     }
     s.write_all(&b.build(0, 1)).await.unwrap();
     let mut hdr = [0u8; 10];

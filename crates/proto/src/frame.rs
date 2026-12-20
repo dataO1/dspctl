@@ -15,9 +15,9 @@
 //! fragments `opcode size data[size-2]`, then opcode 9 + payload checksum,
 //! then opcode 0.
 
+use crate::Error;
 use crate::cipher::{frame_checksum, payload_checksum, xor_reply, xor_request};
 use crate::key::{Key, StructId};
-use crate::Error;
 
 pub mod opcode {
     pub const DATA_END: u8 = 0;
@@ -65,7 +65,14 @@ impl Item {
     fn write(&self, out: &mut Vec<u8>) {
         match self {
             Item::Get(k) => {
-                out.extend_from_slice(&[opcode::GET, 7, k.struct_id.0, k.member_id.0, k.channel, k.index]);
+                out.extend_from_slice(&[
+                    opcode::GET,
+                    7,
+                    k.struct_id.0,
+                    k.member_id.0,
+                    k.channel,
+                    k.index,
+                ]);
                 out.push(GET_TERMINATOR);
             }
             Item::Set(k, v) => {
@@ -124,7 +131,12 @@ impl RequestBuilder {
     }
 
     pub fn build(&self, hw_id: u8, pc_id: u8) -> Vec<u8> {
-        Request { items: self.items.clone(), hw_id, pc_id }.encode()
+        Request {
+            items: self.items.clone(),
+            hw_id,
+            pc_id,
+        }
+        .encode()
     }
 }
 
@@ -158,7 +170,10 @@ impl Request {
         }
         let want = Self::frame_len(frame).unwrap_or(0);
         if want != frame.len() {
-            return Err(Error::Length { field: want, actual: frame.len() });
+            return Err(Error::Length {
+                field: want,
+                actual: frame.len(),
+            });
         }
         let n = frame.len();
         if frame_checksum(&frame[..n - 1]) != frame[n - 1] {
@@ -175,7 +190,12 @@ impl Request {
             }
             let op = body[i];
             let size = usize::from(body[i + 1]);
-            let key = Key::new(StructId(body[i + 2]), crate::key::MemberId(body[i + 3]), body[i + 4], body[i + 5]);
+            let key = Key::new(
+                StructId(body[i + 2]),
+                crate::key::MemberId(body[i + 3]),
+                body[i + 4],
+                body[i + 5],
+            );
             match op {
                 opcode::GET => {
                     items.push(Item::Get(key));
@@ -190,7 +210,11 @@ impl Request {
                 }
             }
         }
-        Ok(Request { items, hw_id, pc_id })
+        Ok(Request {
+            items,
+            hw_id,
+            pc_id,
+        })
     }
 }
 
@@ -246,7 +270,10 @@ impl Reply {
         }
         let want = Self::frame_len(frame).unwrap_or(0);
         if want != frame.len() {
-            return Err(Error::Length { field: want, actual: frame.len() });
+            return Err(Error::Length {
+                field: want,
+                actual: frame.len(),
+            });
         }
         let mut p = frame[REPLY_HEADER_LEN..].to_vec();
         xor_reply(&mut p);
@@ -269,7 +296,10 @@ impl Reply {
                 opcode::ACTIVITY_LOG => {
                     let end = pos + 513;
                     let d = p.get(pos..end).ok_or(Error::Truncated(pos))?;
-                    fragments.push(Fragment { opcode: op, data: d.to_vec() });
+                    fragments.push(Fragment {
+                        opcode: op,
+                        data: d.to_vec(),
+                    });
                     pos = end;
                 }
                 _ => {
@@ -283,7 +313,10 @@ impl Reply {
                     }
                     let end = pos + size - 2;
                     let d = p.get(pos..end).ok_or(Error::Truncated(pos))?;
-                    fragments.push(Fragment { opcode: op, data: d.to_vec() });
+                    fragments.push(Fragment {
+                        opcode: op,
+                        data: d.to_vec(),
+                    });
                     pos = end;
                 }
             }
@@ -309,7 +342,8 @@ impl Reply {
                 p.extend_from_slice(&f.data);
                 continue;
             }
-            let size = if f.opcode == opcode::RSP && f.data.first() == Some(&StructId::FIR_BLOCK.0) {
+            let size = if f.opcode == opcode::RSP && f.data.first() == Some(&StructId::FIR_BLOCK.0)
+            {
                 (f.data.len() + 2 - 6) / 4 + 6
             } else {
                 f.data.len() + 2
@@ -339,7 +373,9 @@ mod tests {
     use crate::key::MemberId;
 
     fn hex(s: &str) -> Vec<u8> {
-        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+        s.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
     }
 
     /// Captured by a third party from real ALLControl traffic: set input 1
@@ -349,10 +385,16 @@ mod tests {
         let wire = hex("00 0c 44 4a ed 25 62 d7 7b 2a 98 a3 fd 00 ff 1c a1");
         let mut b = RequestBuilder::new();
         let v = (-1100i16).to_be_bytes().to_vec();
-        b.push(Item::Set(Key::new(StructId::GAIN, MemberId::GAIN, 0, 0), v.clone()));
+        b.push(Item::Set(
+            Key::new(StructId::GAIN, MemberId::GAIN, 0, 0),
+            v.clone(),
+        ));
         assert_eq!(b.build(0, 0x1c), wire);
         let r = Request::decode(&wire).unwrap();
-        assert_eq!(r.items, vec![Item::Set(Key::new(StructId::GAIN, MemberId::GAIN, 0, 0), v)]);
+        assert_eq!(
+            r.items,
+            vec![Item::Set(Key::new(StructId::GAIN, MemberId::GAIN, 0, 0), v)]
+        );
         assert_eq!((r.hw_id, r.pc_id), (0, 0x1c));
     }
 
@@ -369,27 +411,69 @@ mod tests {
     #[test]
     fn golden_requests() {
         let cases: &[(&str, Item, u8)] = &[
-            ("00 0b 44 4a ea 2a 62 d7 7b 2a 09 fd 00 ff 02 82", Item::Get(Key::new(StructId::GAIN, MemberId::GAIN, 0, 0)), 2),
-            ("00 0b 44 4a ed 2a 65 d9 fa 2a 62 fd 00 ff 03 67", Item::Set(Key::new(StructId::MUTE, MemberId::MUTE, 129, 0), vec![1]), 3),
-            ("00 0c 44 4a ed 25 67 d6 fb 28 60 ff fd 00 ff 04 9b", Item::Set(Key::new(StructId::PEQ, MemberId::FREQ, 128, 2), 1000u16.to_be_bytes().to_vec()), 4),
-            ("00 0e 44 4a ed 27 6b c5 7b 2a 63 17 b2 86 fd 00 ff 05 d8", Item::Set(Key::new(StructId::PRESET_GLOBAL, MemberId::PRESET_NUMBER, 0, 0), 2u32.to_be_bytes().to_vec()), 5),
-            ("00 0b 44 4a ed 2a 69 cd 7b 2b 62 fd 00 ff 06 fa", Item::Set(Key::new(StructId::COMMAND, MemberId::COMMAND, 0, 1), vec![1]), 6),
+            (
+                "00 0b 44 4a ea 2a 62 d7 7b 2a 09 fd 00 ff 02 82",
+                Item::Get(Key::new(StructId::GAIN, MemberId::GAIN, 0, 0)),
+                2,
+            ),
+            (
+                "00 0b 44 4a ed 2a 65 d9 fa 2a 62 fd 00 ff 03 67",
+                Item::Set(Key::new(StructId::MUTE, MemberId::MUTE, 129, 0), vec![1]),
+                3,
+            ),
+            (
+                "00 0c 44 4a ed 25 67 d6 fb 28 60 ff fd 00 ff 04 9b",
+                Item::Set(
+                    Key::new(StructId::PEQ, MemberId::FREQ, 128, 2),
+                    1000u16.to_be_bytes().to_vec(),
+                ),
+                4,
+            ),
+            (
+                "00 0e 44 4a ed 27 6b c5 7b 2a 63 17 b2 86 fd 00 ff 05 d8",
+                Item::Set(
+                    Key::new(StructId::PRESET_GLOBAL, MemberId::PRESET_NUMBER, 0, 0),
+                    2u32.to_be_bytes().to_vec(),
+                ),
+                5,
+            ),
+            (
+                "00 0b 44 4a ed 2a 69 cd 7b 2b 62 fd 00 ff 06 fa",
+                Item::Set(
+                    Key::new(StructId::COMMAND, MemberId::COMMAND, 0, 1),
+                    vec![1],
+                ),
+                6,
+            ),
         ];
         for (wire, item, id) in cases {
             let mut b = RequestBuilder::new();
             b.push(item.clone());
             assert_eq!(b.build(0, *id), hex(wire), "{item:?}");
-            assert_eq!(Request::decode(&hex(wire)).unwrap().items, vec![item.clone()]);
+            assert_eq!(
+                Request::decode(&hex(wire)).unwrap().items,
+                vec![item.clone()]
+            );
         }
-        assert_eq!(RequestBuilder::new().build(0, 1), hex("00 04 44 4a fd 00 ff 01 a3"));
+        assert_eq!(
+            RequestBuilder::new().build(0, 1),
+            hex("00 04 44 4a fd 00 ff 01 a3")
+        );
     }
 
     #[test]
     fn golden_refresh_frame() {
-        let wire = hex("00 27 44 4a ea 2a 6f f4 7b 2a 09 14 b5 83 c6 96 64 58 4e 2c 31 54 1e 2b \
-            11 e9 d4 b6 4f 87 03 2a 14 54 fc 0f ea 2d 08 fd 00 ff 1b e2");
+        let wire = hex(
+            "00 27 44 4a ea 2a 6f f4 7b 2a 09 14 b5 83 c6 96 64 58 4e 2c 31 54 1e 2b \
+            11 e9 d4 b6 4f 87 03 2a 14 54 fc 0f ea 2d 08 fd 00 ff 1b e2",
+        );
         let r = Request::decode(&wire).unwrap();
-        let mut want = vec![Item::Get(Key::new(StructId::GLOBAL, MemberId::HARDWARE_STATUS_FLAGS, 0, 0))];
+        let mut want = vec![Item::Get(Key::new(
+            StructId::GLOBAL,
+            MemberId::HARDWARE_STATUS_FLAGS,
+            0,
+            0,
+        ))];
         for ch in 0..4 {
             want.push(Item::Get(Key::new(StructId::MUTE, MemberId::MUTE, ch, 0)));
         }
@@ -399,12 +483,24 @@ mod tests {
 
     #[test]
     fn golden_replies() {
-        let g2 = hex("44 44 57 00 00 00 00 de 00 27 e8 2b c4 72 d4 84 61 11 20 16 40 0e 63 34 4d 2b 36 5a 17 2d \
-            7b ea d3 b1 53 80 25 40 17 56 f3 01 36 22 e9 d6 d6 de c3");
+        let g2 = hex(
+            "44 44 57 00 00 00 00 de 00 27 e8 2b c4 72 d4 84 61 11 20 16 40 0e 63 34 4d 2b 36 5a 17 2d \
+            7b ea d3 b1 53 80 25 40 17 56 f3 01 36 22 e9 d6 d6 de c3",
+        );
         let r = Reply::decode(&g2).unwrap();
         assert_eq!(r.pc_id, 0xde);
         let ops: Vec<u8> = r.fragments.iter().map(|f| f.opcode).collect();
-        assert_eq!(ops, vec![opcode::VU_DATA_IN, opcode::VU_DATA_OUT, opcode::GR_DATA_IN, opcode::GR_DATA_OUT, opcode::ADC, opcode::RSP]);
+        assert_eq!(
+            ops,
+            vec![
+                opcode::VU_DATA_IN,
+                opcode::VU_DATA_OUT,
+                opcode::GR_DATA_IN,
+                opcode::GR_DATA_OUT,
+                opcode::ADC,
+                opcode::RSP
+            ]
+        );
         assert_eq!(r.fragments[0].data, vec![0xa6, 0xa5, 0xaf, 0xae]);
         let (k, v) = r.fragments[5].key_value().unwrap();
         assert_eq!(k, Key::new(StructId::GAIN, MemberId::GAIN, 0, 0));
@@ -425,8 +521,14 @@ mod tests {
             pc_id: 7,
             hw_id: 0,
             fragments: vec![
-                Fragment { opcode: opcode::RSP, data: vec![0, 0, 0, 0, 0xfb, 0xb4] },
-                Fragment { opcode: opcode::VU_DATA_IN, data: vec![1, 2, 3, 4] },
+                Fragment {
+                    opcode: opcode::RSP,
+                    data: vec![0, 0, 0, 0, 0xfb, 0xb4],
+                },
+                Fragment {
+                    opcode: opcode::VU_DATA_IN,
+                    data: vec![1, 2, 3, 4],
+                },
             ],
         };
         let enc = r.encode();
@@ -436,7 +538,12 @@ mod tests {
 
     #[test]
     fn reply_rejects_bad_checksum() {
-        let r = Reply { header: [0; 4], pc_id: 1, hw_id: 0, fragments: vec![] };
+        let r = Reply {
+            header: [0; 4],
+            pc_id: 1,
+            hw_id: 0,
+            fragments: vec![],
+        };
         let mut enc = r.encode();
         let n = enc.len();
         enc[n - 1] ^= 1;

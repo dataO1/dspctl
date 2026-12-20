@@ -14,7 +14,7 @@
 //! - NEVER-SEND byte patterns and ASCII commands (1.3)
 //! - anything else: garbage, answered with a `DDN` error frame (2.5)
 
-use dspctl_proto::cipher::{frame_checksum, xor_request, CODE_TABLE};
+use dspctl_proto::cipher::{CODE_TABLE, frame_checksum, xor_request};
 use dspctl_proto::frame::opcode;
 use dspctl_proto::{Key, MemberId, StructId};
 
@@ -45,9 +45,18 @@ pub enum Event {
     Probe(Vec<u8>),
     ResetConnection,
     /// A NEVER-SEND pattern (1.3). Logged as a violation and dropped.
-    NeverSend { what: String, bytes: Vec<u8> },
+    NeverSend {
+        what: String,
+        bytes: Vec<u8>,
+    },
     /// Malformed input. Answered with a 10-byte DDN frame (2.5).
-    Bad { code: u8, n1: u16, n2: u16, msg: String, bytes: Vec<u8> },
+    Bad {
+        code: u8,
+        n1: u16,
+        n2: u16,
+        msg: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// NEVER-SEND ASCII commands (protocol.md 1.3). `true` = the command is
@@ -75,11 +84,18 @@ pub struct Splitter {
 }
 
 pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn head(b: &[u8]) -> String {
-    if b.len() > 24 { format!("{} .. ({} bytes)", hex(&b[..24]), b.len()) } else { hex(b) }
+    if b.len() > 24 {
+        format!("{} .. ({} bytes)", hex(&b[..24]), b.len())
+    } else {
+        hex(b)
+    }
 }
 
 impl Splitter {
@@ -118,7 +134,13 @@ impl Splitter {
         let bytes = self.take_all();
         // Code 3: request byte 3 is not 'J' (2.5).
         let n1 = bytes.len().min(0xFFFF) as u16;
-        Event::Bad { code: 3, n1, n2: 0, msg: format!("{msg}: {}", head(&bytes)), bytes }
+        Event::Bad {
+            code: 3,
+            n1,
+            n2: 0,
+            msg: format!("{msg}: {}", head(&bytes)),
+            bytes,
+        }
     }
 
     /// Next complete event, or `None` when more bytes are needed.
@@ -130,7 +152,11 @@ impl Splitter {
         match b[0] {
             b'4' => {
                 if b.len() < PROBE_MAGIC.len() {
-                    return if PROBE_MAGIC.starts_with(b) { None } else { Some(self.garbage("unparseable input")) };
+                    return if PROBE_MAGIC.starts_with(b) {
+                        None
+                    } else {
+                        Some(self.garbage("unparseable input"))
+                    };
                 }
                 if &b[..4] == PROBE_MAGIC {
                     if b.len() < 9 {
@@ -169,14 +195,30 @@ impl Splitter {
                 code: 2,
                 n1: field,
                 n2: n.saturating_sub(5),
-                msg: format!("incomplete MK2 frame (length field {field}, got {} bytes): {}", b.len(), head(&b)),
+                msg: format!(
+                    "incomplete MK2 frame (length field {field}, got {} bytes): {}",
+                    b.len(),
+                    head(&b)
+                ),
                 bytes: b,
             });
         }
         if b.len() < 9 {
-            return Some(Event::Bad { code: 1, n1: n, n2: 0, msg: format!("short request: {}", head(&b)), bytes: b });
+            return Some(Event::Bad {
+                code: 1,
+                n1: n,
+                n2: 0,
+                msg: format!("short request: {}", head(&b)),
+                bytes: b,
+            });
         }
-        Some(Event::Bad { code: 3, n1: n, n2: 0, msg: format!("incomplete/unparseable input: {}", head(&b)), bytes: b })
+        Some(Event::Bad {
+            code: 3,
+            n1: n,
+            n2: 0,
+            msg: format!("incomplete/unparseable input: {}", head(&b)),
+            bytes: b,
+        })
     }
 
     fn ascii(&mut self) -> Option<Event> {
@@ -187,12 +229,17 @@ impl Splitter {
         }
         for (cmd, rest) in ASCII_NEVER {
             if b.starts_with(cmd) {
-                let bytes = if *rest { self.take_all() } else { self.take(cmd.len()) };
+                let bytes = if *rest {
+                    self.take_all()
+                } else {
+                    self.take(cmd.len())
+                };
                 let what = format!("ASCII command \"{}\"", String::from_utf8_lossy(cmd));
                 return Some(Event::NeverSend { what, bytes });
             }
         }
-        let is_prefix = RESET_CONNECTION.starts_with(b) || ASCII_NEVER.iter().any(|(c, _)| c.starts_with(b));
+        let is_prefix =
+            RESET_CONNECTION.starts_with(b) || ASCII_NEVER.iter().any(|(c, _)| c.starts_with(b));
         if is_prefix {
             return None;
         }
@@ -203,24 +250,43 @@ impl Splitter {
     fn binary_never(&mut self) -> Event {
         let b = &self.buf;
         let (what, bytes) = match b[1] {
-            0x07 if b[2] == 0 && b[3] == 0 => {
-                ("00 07 00 00 + 512 x '0' (sendResetLoader step 1 / bootloader abort block)", self.take_skip(516))
-            }
-            b'Q' if &b[2..4] == b"00" => ("00 'Q' + 512 x '0' (sendResetLoader step 2, flash read)", self.take_skip(514)),
-            b'Q' => ("00 'Q' bh bl (flash-image readout block request)", self.take(4)),
-            b'R' => ("00 'R' bh bl (flash-image readout block request)", self.take(4)),
+            0x07 if b[2] == 0 && b[3] == 0 => (
+                "00 07 00 00 + 512 x '0' (sendResetLoader step 1 / bootloader abort block)",
+                self.take_skip(516),
+            ),
+            b'Q' if &b[2..4] == b"00" => (
+                "00 'Q' + 512 x '0' (sendResetLoader step 2, flash read)",
+                self.take_skip(514),
+            ),
+            b'Q' => (
+                "00 'Q' bh bl (flash-image readout block request)",
+                self.take(4),
+            ),
+            b'R' => (
+                "00 'R' bh bl (flash-image readout block request)",
+                self.take(4),
+            ),
             0x02 => {
                 let end = b.windows(9).position(|w| w == b"netascii\0").map(|p| p + 9);
                 let bytes = match end {
                     Some(e) => self.take(e),
                     None => self.take_all(),
                 };
-                ("00 02 <name> 00 netascii 00 (TFTP WRQ: flash erase/upload)", bytes)
+                (
+                    "00 02 <name> 00 netascii 00 (TFTP WRQ: flash erase/upload)",
+                    bytes,
+                )
             }
-            0x03 => ("00 03 bh bl + data (TFTP DATA: flash write)", self.take_all()),
+            0x03 => (
+                "00 03 bh bl + data (TFTP DATA: flash write)",
+                self.take_all(),
+            ),
             _ => return self.garbage("unparseable binary input"),
         };
-        Event::NeverSend { what: what.to_string(), bytes }
+        Event::NeverSend {
+            what: what.to_string(),
+            bytes,
+        }
     }
 
     fn mk2(&mut self) -> Option<Event> {
@@ -229,13 +295,25 @@ impl Splitter {
         if field < 4 {
             let bytes = self.take_all();
             let msg = format!("length field {field} < 4: {}", head(&bytes));
-            return Some(Event::Bad { code: 2, n1: field as u16, n2: 0, msg, bytes });
+            return Some(Event::Bad {
+                code: 2,
+                n1: field as u16,
+                n2: 0,
+                msg,
+                bytes,
+            });
         }
         let total = field + 5;
         if total > MAX_REQUEST {
             let bytes = self.take_all();
             let msg = format!("request length {total} > {MAX_REQUEST}: {}", head(&bytes));
-            return Some(Event::Bad { code: 5, n1: field as u16, n2: 0, msg, bytes });
+            return Some(Event::Bad {
+                code: 5,
+                n1: field as u16,
+                n2: 0,
+                msg,
+                bytes,
+            });
         }
         if b.len() < total {
             return None;
@@ -246,8 +324,17 @@ impl Splitter {
             // misaligned, so everything buffered is dropped.
             let mut bytes = f;
             bytes.extend(self.take_all());
-            let msg = format!("length field {field} does not end at an FD..FF trailer: {}", head(&bytes));
-            return Some(Event::Bad { code: 2, n1: field as u16, n2: (bytes.len().saturating_sub(5)).min(0xFFFF) as u16, msg, bytes });
+            let msg = format!(
+                "length field {field} does not end at an FD..FF trailer: {}",
+                head(&bytes)
+            );
+            return Some(Event::Bad {
+                code: 2,
+                n1: field as u16,
+                n2: (bytes.len().saturating_sub(5)).min(0xFFFF) as u16,
+                msg,
+                bytes,
+            });
         }
         Some(finish(f, false))
     }
@@ -270,12 +357,28 @@ fn finish(f: Vec<u8>, legacy: bool) -> Event {
     let n = f.len();
     let want = frame_checksum(&f[..n - 1]);
     if want != f[n - 1] {
-        let msg = format!("checksum mismatch (got {:02x}, expected {want:02x}): {}", f[n - 1], head(&f));
-        return Event::Bad { code: 4, n1: u16::from(f[n - 1]), n2: u16::from(want), msg, bytes: f };
+        let msg = format!(
+            "checksum mismatch (got {:02x}, expected {want:02x}): {}",
+            f[n - 1],
+            head(&f)
+        );
+        return Event::Bad {
+            code: 4,
+            n1: u16::from(f[n - 1]),
+            n2: u16::from(want),
+            msg,
+            bytes: f,
+        };
     }
     let mut plain = f[4..n - 5].to_vec();
     xor_request(&mut plain);
-    Event::Request(Frame { items: parse_items(&plain), hw_id: f[n - 4], pc_id: f[n - 2], legacy, bytes: f })
+    Event::Request(Frame {
+        items: parse_items(&plain),
+        hw_id: f[n - 4],
+        pc_id: f[n - 2],
+        legacy,
+        bytes: f,
+    })
 }
 
 /// Parse unmasked request items (protocol.md 3.2, 3.4 for struct 16).
@@ -288,13 +391,22 @@ pub fn parse_items(plain: &[u8]) -> Result<Vec<RawItem>, String> {
         }
         let op = plain[i];
         let size = usize::from(plain[i + 1]);
-        let key = Key::new(StructId(plain[i + 2]), MemberId(plain[i + 3]), plain[i + 4], plain[i + 5]);
+        let key = Key::new(
+            StructId(plain[i + 2]),
+            MemberId(plain[i + 3]),
+            plain[i + 4],
+            plain[i + 5],
+        );
         match op {
             opcode::GET => {
                 if i + 7 > plain.len() {
                     return Err(format!("truncated GET at offset {i}"));
                 }
-                items.push(RawItem { op, key, value: Vec::new() });
+                items.push(RawItem {
+                    op,
+                    key,
+                    value: Vec::new(),
+                });
                 i += 7;
             }
             opcode::SET | opcode::FACTORY => {
@@ -302,12 +414,20 @@ pub fn parse_items(plain: &[u8]) -> Result<Vec<RawItem>, String> {
                     return Err(format!("item size {size} < 6 at offset {i}"));
                 }
                 // FIR_BLOCK: the size byte counts 32-bit words (3.4).
-                let n = if key.struct_id == StructId::FIR_BLOCK { (size - 6) * 4 } else { size - 6 };
+                let n = if key.struct_id == StructId::FIR_BLOCK {
+                    (size - 6) * 4
+                } else {
+                    size - 6
+                };
                 let end = i + 6 + n;
                 if end > plain.len() {
                     return Err(format!("item at offset {i} runs past the frame"));
                 }
-                items.push(RawItem { op, key, value: plain[i + 6..end].to_vec() });
+                items.push(RawItem {
+                    op,
+                    key,
+                    value: plain[i + 6..end].to_vec(),
+                });
                 i = end;
             }
             _ => return Err(format!("unknown item opcode {op} at offset {i}")),
@@ -325,7 +445,9 @@ fn legacy_len(b: &[u8]) -> Result<Option<usize>, String> {
         if p > MAX_REQUEST {
             return Err("no trailer within 1200 bytes".into());
         }
-        let Some(&first) = b.get(p) else { return Ok(None) };
+        let Some(&first) = b.get(p) else {
+            return Ok(None);
+        };
         if first == 0xFD {
             if b.len() < p + 5 {
                 return Ok(None);
@@ -348,7 +470,11 @@ fn legacy_len(b: &[u8]) -> Result<Option<usize>, String> {
                 if size < 6 {
                     return Err(format!("item size {size} < 6"));
                 }
-                p += if st == StructId::FIR_BLOCK.0 { 6 + (size - 6) * 4 } else { size };
+                p += if st == StructId::FIR_BLOCK.0 {
+                    6 + (size - 6) * 4
+                } else {
+                    size
+                };
             }
             _ => return Err(format!("unknown item opcode {op}")),
         }
@@ -357,7 +483,18 @@ fn legacy_len(b: &[u8]) -> Result<Option<usize>, String> {
 
 /// 10-byte `DDN` error frame (protocol.md 2.5).
 pub fn ddn(code: u8, n1: u16, n2: u16) -> Vec<u8> {
-    vec![b'D', b'D', b'N', 0, 0, code, (n1 >> 8) as u8, n1 as u8, (n2 >> 8) as u8, n2 as u8]
+    vec![
+        b'D',
+        b'D',
+        b'N',
+        0,
+        0,
+        code,
+        (n1 >> 8) as u8,
+        n1 as u8,
+        (n2 >> 8) as u8,
+        n2 as u8,
+    ]
 }
 
 #[cfg(test)]
@@ -382,7 +519,9 @@ mod tests {
             evs.extend(feed(&mut s, std::slice::from_ref(byte)));
         }
         assert_eq!(evs.len(), 2);
-        assert!(matches!(&evs[0], Event::Request(f) if f.pc_id == 1 && f.items.as_ref().unwrap().len() == 1));
+        assert!(
+            matches!(&evs[0], Event::Request(f) if f.pc_id == 1 && f.items.as_ref().unwrap().len() == 1)
+        );
         assert!(matches!(&evs[1], Event::Request(f) if f.pc_id == 2));
         let evs = feed(&mut s, &wire);
         assert_eq!(evs.len(), 2);
@@ -391,14 +530,24 @@ mod tests {
     #[test]
     fn legacy_frame_is_parsed() {
         let mut b = RequestBuilder::new();
-        b.push(Item::Get(Key::new(StructId::GLOBAL, MemberId::SW_VERSION, 0, 0)));
-        b.push(Item::Set(Key::new(StructId::MUTE, MemberId::MUTE, 129, 0), vec![1]));
+        b.push(Item::Get(Key::new(
+            StructId::GLOBAL,
+            MemberId::SW_VERSION,
+            0,
+            0,
+        )));
+        b.push(Item::Set(
+            Key::new(StructId::MUTE, MemberId::MUTE, 129, 0),
+            vec![1],
+        ));
         let mut wire = b.build(0x30, 1);
         wire[..4].copy_from_slice(LEGACY_MAGIC);
         let n = wire.len();
         wire[n - 1] = frame_checksum(&wire[..n - 1]);
         let evs = feed(&mut Splitter::default(), &wire);
-        let [Event::Request(f)] = evs.as_slice() else { panic!("{evs:?}") };
+        let [Event::Request(f)] = evs.as_slice() else {
+            panic!("{evs:?}")
+        };
         assert!(f.legacy);
         assert_eq!(f.items.as_ref().unwrap().len(), 2);
         assert_eq!(f.hw_id, 0x30);

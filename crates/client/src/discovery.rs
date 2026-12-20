@@ -9,14 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dspctl_proto::announce::{self, discovery_probe};
-use dspctl_proto::{Announcement, ANNOUNCE_PORTS, CONTROL_PORT};
+use dspctl_proto::{ANNOUNCE_PORTS, Announcement, CONTROL_PORT};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
-use tokio::time::{timeout_at, Instant};
+use tokio::time::{Instant, timeout_at};
 
-use crate::{model_for, Discovered, Error, Result};
+use crate::{Discovered, Error, Result, model_for};
 
 /// Concurrent TCP probes during [`discover`].
 const PROBE_CONCURRENCY: usize = 32;
@@ -27,9 +27,13 @@ const SCAN_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 /// close. Every failure is returned as an error; nothing else is ever sent.
 pub(crate) async fn probe(addr: SocketAddr, timeout: Duration) -> Result<Announcement> {
     let deadline = Instant::now() + timeout;
-    let mut s = timeout_at(deadline, TcpStream::connect(addr)).await.map_err(|_| Error::Timeout)??;
+    let mut s = timeout_at(deadline, TcpStream::connect(addr))
+        .await
+        .map_err(|_| Error::Timeout)??;
     s.set_nodelay(true).ok();
-    timeout_at(deadline, s.write_all(&discovery_probe())).await.map_err(|_| Error::Timeout)??;
+    timeout_at(deadline, s.write_all(&discovery_probe()))
+        .await
+        .map_err(|_| Error::Timeout)??;
     let mut buf = Vec::with_capacity(announce::LEN * 2);
     let mut chunk = [0u8; 256];
     let res = loop {
@@ -71,7 +75,10 @@ fn announce_socket(port: u16) -> std::io::Result<UdpSocket> {
 
 /// Listen for UDP announcements and probe `probe_hosts` concurrently for
 /// `duration`. Results are deduplicated by MAC (first sighting wins).
-pub(crate) async fn discover(probe_hosts: &[SocketAddr], duration: Duration) -> Result<Vec<Discovered>> {
+pub(crate) async fn discover(
+    probe_hosts: &[SocketAddr],
+    duration: Duration,
+) -> Result<Vec<Discovered>> {
     let deadline = Instant::now() + duration;
     let (tx, mut rx) = mpsc::unbounded_channel::<(SocketAddr, Announcement)>();
     let mut tasks = JoinSet::new();
@@ -82,7 +89,9 @@ pub(crate) async fn discover(probe_hosts: &[SocketAddr], duration: Duration) -> 
                 let tx = tx.clone();
                 tasks.spawn(async move {
                     let mut buf = [0u8; 512];
-                    while let Ok(Ok((n, from))) = timeout_at(deadline, sock.recv_from(&mut buf)).await {
+                    while let Ok(Ok((n, from))) =
+                        timeout_at(deadline, sock.recv_from(&mut buf)).await
+                    {
                         if let Some(a) = Announcement::parse(&buf[..n]) {
                             let _ = tx.send((SocketAddr::new(from.ip(), CONTROL_PORT), a));
                         }
@@ -100,7 +109,9 @@ pub(crate) async fn discover(probe_hosts: &[SocketAddr], duration: Duration) -> 
     for addr in hosts {
         let (sem, tx) = (sem.clone(), tx.clone());
         tasks.spawn(async move {
-            let Ok(_permit) = sem.acquire_owned().await else { return };
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -115,11 +126,19 @@ pub(crate) async fn discover(probe_hosts: &[SocketAddr], duration: Duration) -> 
     let mut by_mac: BTreeMap<String, Discovered> = BTreeMap::new();
     // Ends when every task finished (all senders dropped) or at the deadline.
     while let Ok(Some((addr, a))) = timeout_at(deadline, rx.recv()).await {
-        by_mac.entry(a.mac.clone()).or_insert_with(|| Discovered { addr, model: model_for(&a), announcement: a });
+        by_mac.entry(a.mac.clone()).or_insert_with(|| Discovered {
+            addr,
+            model: model_for(&a),
+            announcement: a,
+        });
     }
     tasks.abort_all();
     while let Ok(Some((addr, a))) = timeout_at(Instant::now(), rx.recv()).await {
-        by_mac.entry(a.mac.clone()).or_insert_with(|| Discovered { addr, model: model_for(&a), announcement: a });
+        by_mac.entry(a.mac.clone()).or_insert_with(|| Discovered {
+            addr,
+            model: model_for(&a),
+            announcement: a,
+        });
     }
     Ok(by_mac.into_values().collect())
 }
@@ -143,8 +162,14 @@ pub fn subnet_hosts(cidr: &str) -> Vec<SocketAddr> {
     let mask = u32::MAX << (32 - u32::from(prefix));
     let net = u32::from(ip) & mask;
     let last = net | !mask;
-    let (first, last) = if prefix <= 30 { (net + 1, last - 1) } else { (net, last) };
-    (first..=last).map(|a| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(a), CONTROL_PORT))).collect()
+    let (first, last) = if prefix <= 30 {
+        (net + 1, last - 1)
+    } else {
+        (net, last)
+    };
+    (first..=last)
+        .map(|a| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(a), CONTROL_PORT)))
+        .collect()
 }
 
 /// Local IPv4 interface addresses with their prefix length, best effort.
@@ -181,7 +206,10 @@ mod tests {
         assert_eq!(h[0], "192.168.1.1:50675".parse().unwrap());
         assert_eq!(h[253], "192.168.1.254:50675".parse().unwrap());
         assert_eq!(subnet_hosts("10.0.0.5").len(), 254);
-        assert_eq!(subnet_hosts("10.0.0.5/32"), vec!["10.0.0.5:50675".parse().unwrap()]);
+        assert_eq!(
+            subnet_hosts("10.0.0.5/32"),
+            vec!["10.0.0.5:50675".parse().unwrap()]
+        );
         assert!(subnet_hosts("10.0.0.0/8").is_empty());
         assert!(subnet_hosts("nonsense").is_empty());
     }

@@ -20,15 +20,15 @@ use dspctl_proto::{Announcement, Key, Reply};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
 
 pub use device::{FORBIDDEN_COMMANDS, PRESET_SLOTS};
 pub use dspctl_proto::value::Value;
 
-use device::{describe_item, Device, DeviceCfg, Rng};
-use stream::{ddn, hex, Event, Splitter};
+use device::{Device, DeviceCfg, Rng, describe_item};
+use stream::{Event, Splitter, ddn, hex};
 
 /// Skin id of the SBD44 family (1.1).
 pub const SKIN: [u8; 3] = [1, 10, 51];
@@ -103,13 +103,21 @@ pub struct SimConfig {
 impl Default for SimConfig {
     fn default() -> Self {
         Self {
-            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), dspctl_proto::CONTROL_PORT),
+            bind: SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                dspctl_proto::CONTROL_PORT,
+            ),
             announce: None,
             announce_interval: Duration::from_secs(1),
             mac: "02:d4:35:00:00:01".into(),
             serial: 0x00_35_00,
             mk2_marker: false,
-            passwords: vec![(1, "factory".into()), (2, "dev".into()), (3, "admin".into()), (4, "user".into())],
+            passwords: vec![
+                (1, "factory".into()),
+                (2, "dev".into()),
+                (3, "admin".into()),
+                (4, "user".into()),
+            ],
             start_locked: false,
             enforce_rights: false,
             state_file: None,
@@ -125,7 +133,10 @@ impl Default for SimConfig {
 impl SimConfig {
     /// Config for tests: loopback, ephemeral port, no announce.
     pub fn local() -> Self {
-        Self { bind: "127.0.0.1:0".parse().expect("static addr"), ..Self::default() }
+        Self {
+            bind: "127.0.0.1:0".parse().expect("static addr"),
+            ..Self::default()
+        }
     }
 
     pub fn announcement(&self) -> Vec<u8> {
@@ -151,7 +162,9 @@ impl Shared {
     }
 
     fn save_now(&self) {
-        let Some(path) = &self.cfg.state_file else { return };
+        let Some(path) = &self.cfg.state_file else {
+            return;
+        };
         let json = {
             let dev = self.dev();
             serde_json::to_string_pretty(&dev.to_persisted())
@@ -164,7 +177,9 @@ impl Shared {
         });
         match res {
             Ok(()) => debug!(target: "dspctl_sim", "state saved to {}", path.display()),
-            Err(e) => warn!(target: "dspctl_sim", "saving state to {} failed: {e:#}", path.display()),
+            Err(e) => {
+                warn!(target: "dspctl_sim", "saving state to {} failed: {e:#}", path.display())
+            }
         }
     }
 }
@@ -231,7 +246,9 @@ impl Drop for SimHandle {
 }
 
 pub async fn spawn(cfg: SimConfig) -> anyhow::Result<SimHandle> {
-    let listener = TcpListener::bind(cfg.bind).await.with_context(|| format!("binding {}", cfg.bind))?;
+    let listener = TcpListener::bind(cfg.bind)
+        .await
+        .with_context(|| format!("binding {}", cfg.bind))?;
     let addr = listener.local_addr()?;
     let (ip, subnet) = match addr.ip() {
         IpAddr::V4(v4) if v4.is_unspecified() => (0, 0), // DHCP (5.2)
@@ -253,22 +270,41 @@ pub async fn spawn(cfg: SimConfig) -> anyhow::Result<SimHandle> {
     if let Some(path) = &cfg.state_file
         && path.exists()
     {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let p = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let p =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         dev.load_persisted(p);
         info!(target: "dspctl_sim", "state loaded from {}", path.display());
     }
-    let shared = Arc::new(Shared { dev: Mutex::new(dev), cfg: cfg.clone(), save: Notify::new() });
+    let shared = Arc::new(Shared {
+        dev: Mutex::new(dev),
+        cfg: cfg.clone(),
+        save: Notify::new(),
+    });
     let (tx, rx) = watch::channel(false);
-    let mut tasks = vec![tokio::spawn(accept_loop(listener, shared.clone(), rx.clone()))];
+    let mut tasks = vec![tokio::spawn(accept_loop(
+        listener,
+        shared.clone(),
+        rx.clone(),
+    ))];
     if let Some(target) = cfg.announce {
-        tasks.push(tokio::spawn(announce_loop(target, shared.clone(), rx.clone())));
+        tasks.push(tokio::spawn(announce_loop(
+            target,
+            shared.clone(),
+            rx.clone(),
+        )));
     }
     if cfg.state_file.is_some() {
         tasks.push(tokio::spawn(save_loop(shared.clone(), rx.clone())));
     }
     info!(target: "dspctl_sim", "SBD44 D4 simulator listening on {addr} (MAC {}, serial {})", cfg.mac, cfg.serial);
-    Ok(SimHandle { addr, shared, stop: Some(tx), tasks })
+    Ok(SimHandle {
+        addr,
+        shared,
+        stop: Some(tx),
+        tasks,
+    })
 }
 
 async fn stopped(rx: &mut watch::Receiver<bool>) {
@@ -342,7 +378,13 @@ async fn save_loop(shared: Arc<Shared>, mut rx: watch::Receiver<bool>) {
     }
 }
 
-async fn serve_conn(sock: TcpStream, peer: SocketAddr, shared: Arc<Shared>, mut rx: watch::Receiver<bool>, conn: u64) {
+async fn serve_conn(
+    sock: TcpStream,
+    peer: SocketAddr,
+    shared: Arc<Shared>,
+    mut rx: watch::Receiver<bool>,
+    conn: u64,
+) {
     let _ = sock.set_nodelay(true);
     let (mut rd, mut wr) = sock.into_split();
     let mut sp = Splitter::default();
@@ -373,7 +415,9 @@ async fn serve_conn(sock: TcpStream, peer: SocketAddr, shared: Arc<Shared>, mut 
         match read {
             None => {
                 if let Some(ev) = sp.flush_incomplete()
-                    && handle_event(ev, peer, &shared, &mut wr, &mut rng).await.is_err()
+                    && handle_event(ev, peer, &shared, &mut wr, &mut rng)
+                        .await
+                        .is_err()
                 {
                     break;
                 }
@@ -394,7 +438,13 @@ async fn serve_conn(sock: TcpStream, peer: SocketAddr, shared: Arc<Shared>, mut 
 }
 
 /// Returns Ok(false) when the connection should be closed.
-async fn handle_event(ev: Event, peer: SocketAddr, shared: &Shared, wr: &mut OwnedWriteHalf, rng: &mut Rng) -> std::io::Result<bool> {
+async fn handle_event(
+    ev: Event,
+    peer: SocketAddr,
+    shared: &Shared,
+    wr: &mut OwnedWriteHalf,
+    rng: &mut Rng,
+) -> std::io::Result<bool> {
     match ev {
         Event::Probe(b) => {
             debug!(target: "dspctl_sim", "{peer} discovery probe {}: answering with announcement", hex(&b));
@@ -405,10 +455,20 @@ async fn handle_event(ev: Event, peer: SocketAddr, shared: &Shared, wr: &mut Own
             return Ok(false);
         }
         Event::NeverSend { what, bytes } => {
-            let dump = if bytes.len() > 48 { format!("{} .. ({} bytes)", hex(&bytes[..48]), bytes.len()) } else { hex(&bytes) };
+            let dump = if bytes.len() > 48 {
+                format!("{} .. ({} bytes)", hex(&bytes[..48]), bytes.len())
+            } else {
+                hex(&bytes)
+            };
             shared.dev().violation(format!("{peer}: {what}: {dump}"));
         }
-        Event::Bad { code, n1, n2, msg, bytes } => {
+        Event::Bad {
+            code,
+            n1,
+            n2,
+            msg,
+            bytes,
+        } => {
             warn!(target: "dspctl_sim", "{peer} bad input, DDN code {code}: {msg}");
             debug!(target: "dspctl_sim", "{peer} full dump ({} bytes): {}", bytes.len(), hex(&bytes));
             wr.write_all(&ddn(code, n1, n2)).await?;
@@ -439,7 +499,13 @@ async fn handle_event(ev: Event, peer: SocketAddr, shared: &Shared, wr: &mut Own
                 shared.after_change(&mut d);
                 r
             };
-            let reply = Reply { header: [0; 4], pc_id: f.pc_id, hw_id: 0, fragments }.encode();
+            let reply = Reply {
+                header: [0; 4],
+                pc_id: f.pc_id,
+                hw_id: 0,
+                fragments,
+            }
+            .encode();
             let faults = &shared.cfg.faults;
             if faults.drop_reply_pct > 0 && rng.unit() * 100.0 < f64::from(faults.drop_reply_pct) {
                 debug!(target: "dspctl_sim", "{peer} tx #{} DROPPED (fault injection)", f.pc_id);

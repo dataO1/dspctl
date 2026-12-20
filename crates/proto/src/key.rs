@@ -25,7 +25,12 @@ pub struct Key {
 
 impl Key {
     pub const fn new(struct_id: StructId, member_id: MemberId, channel: u8, index: u8) -> Self {
-        Self { struct_id, member_id, channel, index }
+        Self {
+            struct_id,
+            member_id,
+            channel,
+            index,
+        }
     }
 
     pub fn is_output(&self) -> bool {
@@ -40,7 +45,11 @@ impl std::fmt::Display for Key {
             "{}.{}[{}:{}]",
             self.struct_id.name(),
             self.member_id.name(),
-            if self.is_output() { format!("out{}", self.channel - OUTPUT_BASE + 1) } else { format!("in{}", self.channel + 1) },
+            if self.is_output() {
+                format!("out{}", self.channel - OUTPUT_BASE + 1)
+            } else {
+                format!("in{}", self.channel + 1)
+            },
             self.index
         )
     }
@@ -205,11 +214,11 @@ impl MemberId {
     /// Divisor from raw integer to engineering unit.
     pub fn scale(self) -> f64 {
         match self.0 {
-            0 | 4 => 100.0,  // dB (gain, threshold)
-            2 | 27 => 10.0,  // Q, ratio
-            8 => 1000.0,     // delay: µs -> ms
-            34 => 60000.0,   // standby delay: ms -> minutes
-            45 => 100.0,     // AES fs
+            0 | 4 => 100.0, // dB (gain, threshold)
+            2 | 27 => 10.0, // Q, ratio
+            8 => 1000.0,    // delay: µs -> ms
+            34 => 60000.0,  // standby delay: ms -> minutes
+            45 => 100.0,    // AES fs
             _ => 1.0,
         }
     }

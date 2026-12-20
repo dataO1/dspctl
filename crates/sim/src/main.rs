@@ -9,13 +9,20 @@ use dspctl_sim::{Faults, SimConfig};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "dspctl-sim", about = "Simulated ALLDSP SBD44 MK2 + D4 unit (Sinbosen D4-3500)")]
+#[command(
+    name = "dspctl-sim",
+    about = "Simulated ALLDSP SBD44 MK2 + D4 unit (Sinbosen D4-3500)"
+)]
 struct Args {
     /// TCP control address.
     #[arg(long, default_value = "0.0.0.0:50675")]
     bind: SocketAddr,
     /// UDP broadcast target for the 1 s announcement.
-    #[arg(long, default_value = "255.255.255.255:50774", conflicts_with = "no_announce")]
+    #[arg(
+        long,
+        default_value = "255.255.255.255:50774",
+        conflicts_with = "no_announce"
+    )]
     announce: SocketAddr,
     /// Do not broadcast announcements.
     #[arg(long)]
@@ -67,7 +74,9 @@ async fn main() -> anyhow::Result<()> {
         _ => "info,dspctl_sim=trace",
     };
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default)))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default)),
+        )
         .init();
 
     let d = SimConfig::default();

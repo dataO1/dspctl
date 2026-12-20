@@ -1,7 +1,7 @@
 //! Typed values and their wire encoding (big-endian, per [`Format`]).
 
-use crate::key::{Format, MemberId};
 use crate::Error;
+use crate::key::{Format, MemberId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,7 +52,12 @@ pub fn is_allowed_char(c: char) -> bool {
 
 /// Text fields: keep allowed ASCII, pad with spaces, truncate. No NUL.
 pub fn encode_text(s: &str, n: usize) -> Vec<u8> {
-    let mut b: Vec<u8> = s.chars().filter(|c| is_allowed_char(*c)).map(|c| c as u8).take(n).collect();
+    let mut b: Vec<u8> = s
+        .chars()
+        .filter(|c| is_allowed_char(*c))
+        .map(|c| c as u8)
+        .take(n)
+        .collect();
     b.resize(n, b' ');
     b
 }
@@ -109,12 +114,18 @@ mod tests {
         assert_eq!(raw, -1100);
         let b = encode(MemberId::GAIN.format(), &Value::Int(raw));
         assert_eq!(b, vec![0xfb, 0xb4]);
-        assert_eq!(decode(MemberId::GAIN.format(), &b).unwrap(), Value::Int(-1100));
+        assert_eq!(
+            decode(MemberId::GAIN.format(), &b).unwrap(),
+            Value::Int(-1100)
+        );
     }
 
     #[test]
     fn delay_is_u32_microseconds() {
-        let b = encode(MemberId::DELAY.format(), &Value::Int(to_raw(MemberId::DELAY, 100.0)));
+        let b = encode(
+            MemberId::DELAY.format(),
+            &Value::Int(to_raw(MemberId::DELAY, 100.0)),
+        );
         assert_eq!(b, 100_000u32.to_be_bytes().to_vec());
     }
 
@@ -123,6 +134,9 @@ mod tests {
         let b = encode(MemberId::SHORT_NAME.format(), &Value::Str("Sub".into()));
         assert_eq!(b.len(), 16);
         assert_eq!(&b[3..], &[b' '; 13]);
-        assert_eq!(decode(MemberId::SHORT_NAME.format(), &b).unwrap(), Value::Str("Sub".into()));
+        assert_eq!(
+            decode(MemberId::SHORT_NAME.format(), &b).unwrap(),
+            Value::Str("Sub".into())
+        );
     }
 }

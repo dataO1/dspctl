@@ -17,7 +17,7 @@ use std::time::Duration;
 use dspctl_proto::announce::discovery_probe;
 use dspctl_proto::cipher::{frame_checksum, xor_request};
 use dspctl_proto::frame::opcode;
-use dspctl_proto::key::{command, Format, MemberId, StructId};
+use dspctl_proto::key::{Format, MemberId, StructId, command};
 use dspctl_proto::model::status;
 use dspctl_proto::{Announcement, Fragment, Item, Key, Reply, Request};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -104,7 +104,10 @@ impl Fake {
         v.insert(k(9, 18, 0, 0), u32b(1));
         v.insert(k(9, 16, 0, 0), text("Factory Default", 16));
         let st = Arc::new(Mutex::new(st));
-        let fake = Fake { addr, st: st.clone() };
+        let fake = Fake {
+            addr,
+            st: st.clone(),
+        };
         tokio::spawn(async move {
             let mut conn = 0;
             while let Ok((s, _)) = listener.accept().await {
@@ -129,10 +132,14 @@ impl Fake {
         self.received()
             .into_iter()
             .flat_map(|r| {
-                r.req.items.iter().filter_map(move |i| match i {
-                    Item::Set(k, v) => Some((r.conn, r.req.pc_id, *k, v.clone())),
-                    Item::Get(_) => None,
-                }).collect::<Vec<_>>()
+                r.req
+                    .items
+                    .iter()
+                    .filter_map(move |i| match i {
+                        Item::Set(k, v) => Some((r.conn, r.req.pc_id, *k, v.clone())),
+                        Item::Get(_) => None,
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
@@ -194,7 +201,12 @@ fn check_request(raw: &[u8]) -> Result<Request, String> {
             if *k == k13(48) {
                 return Err("MODEL_NUMBER write".into());
             }
-            if *k == k13(35) && v.len() == 4 && u32::from_be_bytes([v[0], v[1], v[2], v[3]]) & status::PREPARE_FOR_FIRMWARE_UPDATE != 0 {
+            if *k == k13(35)
+                && v.len() == 4
+                && u32::from_be_bytes([v[0], v[1], v[2], v[3]])
+                    & status::PREPARE_FOR_FIRMWARE_UPDATE
+                    != 0
+            {
                 return Err("firmware-update status bit".into());
             }
         }
@@ -219,16 +231,34 @@ fn default_bytes(key: &Key) -> Option<Vec<u8>> {
 fn answer(st: &mut FakeState, req: &Request) -> Reply {
     let mut frags = Vec::new();
     if st.meters {
-        frags.push(Fragment { opcode: opcode::VU_DATA_IN, data: vec![0xa6, 0xa5, 0xaf, 0xae] });
-        frags.push(Fragment { opcode: opcode::VU_DATA_OUT, data: vec![0x92, 0x92, 0x88, 0x98] });
-        frags.push(Fragment { opcode: opcode::GR_DATA_IN, data: vec![0, 0, 0, 0] });
-        frags.push(Fragment { opcode: opcode::GR_DATA_OUT, data: vec![0, 3, 0, 0] });
-        frags.push(Fragment { opcode: opcode::ADC, data: vec![24, 30, 25] });
+        frags.push(Fragment {
+            opcode: opcode::VU_DATA_IN,
+            data: vec![0xa6, 0xa5, 0xaf, 0xae],
+        });
+        frags.push(Fragment {
+            opcode: opcode::VU_DATA_OUT,
+            data: vec![0x92, 0x92, 0x88, 0x98],
+        });
+        frags.push(Fragment {
+            opcode: opcode::GR_DATA_IN,
+            data: vec![0, 0, 0, 0],
+        });
+        frags.push(Fragment {
+            opcode: opcode::GR_DATA_OUT,
+            data: vec![0, 3, 0, 0],
+        });
+        frags.push(Fragment {
+            opcode: opcode::ADC,
+            data: vec![24, 30, 25],
+        });
     }
     let rsp = |key: Key, v: &[u8]| {
         let mut d = vec![key.struct_id.0, key.member_id.0, key.channel, key.index];
         d.extend_from_slice(v);
-        Fragment { opcode: opcode::RSP, data: d }
+        Fragment {
+            opcode: opcode::RSP,
+            data: d,
+        }
     };
     for it in &req.items {
         match it {
@@ -260,7 +290,12 @@ fn answer(st: &mut FakeState, req: &Request) -> Reply {
             }
         }
     }
-    Reply { header: [0; 4], pc_id: req.pc_id, hw_id: 0, fragments: frags }
+    Reply {
+        header: [0; 4],
+        pc_id: req.pc_id,
+        hw_id: 0,
+        fragments: frags,
+    }
 }
 
 async fn serve(mut s: TcpStream, conn: u32, st: Arc<Mutex<FakeState>>) {
@@ -293,7 +328,10 @@ async fn serve(mut s: TcpStream, conn: u32, st: Arc<Mutex<FakeState>>) {
             }
             let n = Request::frame_len(&buf).unwrap_or(0);
             if &buf[2..4] != b"DJ" || !(9..=1300).contains(&n) {
-                st.lock().unwrap().violations.push(format!("unexpected bytes {buf:02x?}"));
+                st.lock()
+                    .unwrap()
+                    .violations
+                    .push(format!("unexpected bytes {buf:02x?}"));
                 return;
             }
             if buf.len() < n {
@@ -309,7 +347,11 @@ async fn serve(mut s: TcpStream, conn: u32, st: Arc<Mutex<FakeState>>) {
                         return;
                     }
                 };
-                g.received.push(Received { conn, raw: raw.clone(), req: req.clone() });
+                g.received.push(Received {
+                    conn,
+                    raw: raw.clone(),
+                    req: req.clone(),
+                });
                 let mut drop = false;
                 if g.drop_replies > 0 {
                     g.drop_replies -= 1;
@@ -317,7 +359,10 @@ async fn serve(mut s: TcpStream, conn: u32, st: Arc<Mutex<FakeState>>) {
                 }
                 if let Some((key, n)) = g.drop_if_set
                     && n > 0
-                    && req.items.iter().any(|i| matches!(i, Item::Set(k, _) if *k == key))
+                    && req
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, Item::Set(k, _) if *k == key))
                 {
                     g.drop_if_set = Some((key, n - 1));
                     drop = true;
@@ -329,7 +374,10 @@ async fn serve(mut s: TcpStream, conn: u32, st: Arc<Mutex<FakeState>>) {
                         header: [0; 4],
                         pc_id: if req.pc_id == 1 { 254 } else { req.pc_id - 1 },
                         hw_id: 0,
-                        fragments: vec![Fragment { opcode: opcode::RSP, data: vec![0, 0, 1, 0, 0x03, 0x09] }],
+                        fragments: vec![Fragment {
+                            opcode: opcode::RSP,
+                            data: vec![0, 0, 1, 0, 0x03, 0x09],
+                        }],
                     }
                 });
                 (reply, stale, drop, g.chunk, g.delay)

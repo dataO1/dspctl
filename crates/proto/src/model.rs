@@ -4,7 +4,7 @@
 //! ships it as data per skin id. This module is that data for the models
 //! dspctl supports, written from `docs/device-model.md`.
 
-use crate::key::{command, filter, Format, Key, MemberId, StructId, OUTPUT_BASE};
+use crate::key::{Format, Key, MemberId, OUTPUT_BASE, StructId, command, filter};
 use serde::{Deserialize, Serialize};
 
 /// Who may edit a parameter in the vendor UI. dspctl shows `Speaker` only in
@@ -49,7 +49,13 @@ impl Unit {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum Kind {
     /// Integer on the wire; engineering value = raw / scale.
-    Number { min: i64, max: i64, scale: f64, unit: Unit, log: bool },
+    Number {
+        min: i64,
+        max: i64,
+        scale: f64,
+        unit: Unit,
+        log: bool,
+    },
     Bool,
     Enum(&'static [(i64, &'static str)]),
     Text(usize),
@@ -126,9 +132,21 @@ impl ParamDef {
                     format!("{v:.0}")
                 };
                 let suffix = unit.suffix();
-                if suffix.is_empty() { s } else if unit == Unit::Ratio { format!("{s}{suffix}") } else { format!("{s} {suffix}") }
+                if suffix.is_empty() {
+                    s
+                } else if unit == Unit::Ratio {
+                    format!("{s}{suffix}")
+                } else {
+                    format!("{s} {suffix}")
+                }
             }
-            Kind::Bool => if raw != 0 { "on".into() } else { "off".into() },
+            Kind::Bool => {
+                if raw != 0 {
+                    "on".into()
+                } else {
+                    "off".into()
+                }
+            }
             Kind::Enum(opts) => opts
                 .iter()
                 .find(|(v, _)| *v == raw)
@@ -140,11 +158,23 @@ impl ParamDef {
 }
 
 const fn num(min: i64, max: i64, scale: f64, unit: Unit) -> Kind {
-    Kind::Number { min, max, scale, unit, log: false }
+    Kind::Number {
+        min,
+        max,
+        scale,
+        unit,
+        log: false,
+    }
 }
 
 const fn freq(min: i64, max: i64) -> Kind {
-    Kind::Number { min, max, scale: 1.0, unit: Unit::Hz, log: true }
+    Kind::Number {
+        min,
+        max,
+        scale: 1.0,
+        unit: Unit::Hz,
+        log: true,
+    }
 }
 
 pub const PEQ_TYPES: &[(i64, &str)] = &[
@@ -226,80 +256,456 @@ macro_rules! def {
 
 // ---- per-channel parameters -------------------------------------------------
 
-pub static GAIN: ParamDef = def!("gain", "Gain", GAIN, GAIN, num(-4800, 1200, 100.0, Unit::Db), User, 0);
+pub static GAIN: ParamDef = def!(
+    "gain",
+    "Gain",
+    GAIN,
+    GAIN,
+    num(-4800, 1200, 100.0, Unit::Db),
+    User,
+    0
+);
 pub static MUTE: ParamDef = def!("mute", "Mute", MUTE, MUTE, Kind::Bool, User, 0);
-pub static INVERT: ParamDef = def!("invert", "Polarity invert", INVERT, INVERT, Kind::Bool, Speaker, 0);
-pub static NAME: ParamDef = def!("name", "Channel name", CHANNEL, SHORT_NAME, Kind::Text(16), User, 0);
-pub static INPUT_SELECT: ParamDef =
-    def!("input_select", "Source", GLOBAL, INPUT_SELECT, Kind::Enum(INPUT_SOURCES), User, 0x10);
-pub static DELAY_IN: ParamDef = def!("delay", "Delay", DELAY, DELAY, num(0, 20_000, 1000.0, Unit::Ms), Admin, 0);
-pub static DELAY_OUT: ParamDef = def!("delay", "Speaker delay", DELAY, DELAY, num(0, 50_000, 1000.0, Unit::Ms), Speaker, 0);
-pub static ALIGN_DELAY: ParamDef =
-    def!("align_delay", "Alignment delay", PRESET_GLOBAL, DELAY, num(0, 1000, 1.0, Unit::Cm), Admin, 0);
+pub static INVERT: ParamDef = def!(
+    "invert",
+    "Polarity invert",
+    INVERT,
+    INVERT,
+    Kind::Bool,
+    Speaker,
+    0
+);
+pub static NAME: ParamDef = def!(
+    "name",
+    "Channel name",
+    CHANNEL,
+    SHORT_NAME,
+    Kind::Text(16),
+    User,
+    0
+);
+pub static INPUT_SELECT: ParamDef = def!(
+    "input_select",
+    "Source",
+    GLOBAL,
+    INPUT_SELECT,
+    Kind::Enum(INPUT_SOURCES),
+    User,
+    0x10
+);
+pub static DELAY_IN: ParamDef = def!(
+    "delay",
+    "Delay",
+    DELAY,
+    DELAY,
+    num(0, 20_000, 1000.0, Unit::Ms),
+    Admin,
+    0
+);
+pub static DELAY_OUT: ParamDef = def!(
+    "delay",
+    "Speaker delay",
+    DELAY,
+    DELAY,
+    num(0, 50_000, 1000.0, Unit::Ms),
+    Speaker,
+    0
+);
+pub static ALIGN_DELAY: ParamDef = def!(
+    "align_delay",
+    "Alignment delay",
+    PRESET_GLOBAL,
+    DELAY,
+    num(0, 1000, 1.0, Unit::Cm),
+    Admin,
+    0
+);
 
-pub static HPF_FREQ: ParamDef = def!("hpf.freq", "HPF frequency", HPF, FREQ, freq(19, 20000), Admin, 19);
-pub static HPF_TYPE_IN: ParamDef = def!("hpf.type", "HPF slope", HPF, TYPE, Kind::Enum(XOVER_TYPES_INPUT), Admin, 0x01);
-pub static HPF_TYPE_OUT: ParamDef = def!("hpf.type", "HPF slope", HPF, TYPE, Kind::Enum(XOVER_TYPES_OUTPUT), Speaker, 0x23);
+pub static HPF_FREQ: ParamDef = def!(
+    "hpf.freq",
+    "HPF frequency",
+    HPF,
+    FREQ,
+    freq(19, 20000),
+    Admin,
+    19
+);
+pub static HPF_TYPE_IN: ParamDef = def!(
+    "hpf.type",
+    "HPF slope",
+    HPF,
+    TYPE,
+    Kind::Enum(XOVER_TYPES_INPUT),
+    Admin,
+    0x01
+);
+pub static HPF_TYPE_OUT: ParamDef = def!(
+    "hpf.type",
+    "HPF slope",
+    HPF,
+    TYPE,
+    Kind::Enum(XOVER_TYPES_OUTPUT),
+    Speaker,
+    0x23
+);
 pub static HPF_ON: ParamDef = def!("hpf.on", "HPF on", HPF, ON, Kind::Bool, Admin, 0);
-pub static LPF_FREQ: ParamDef = def!("lpf.freq", "LPF frequency", LPF, FREQ, freq(20, 20001), Admin, 20001);
-pub static LPF_TYPE_IN: ParamDef = def!("lpf.type", "LPF slope", LPF, TYPE, Kind::Enum(XOVER_TYPES_INPUT), Admin, 0x01);
-pub static LPF_TYPE_OUT: ParamDef = def!("lpf.type", "LPF slope", LPF, TYPE, Kind::Enum(XOVER_TYPES_OUTPUT), Speaker, 0x23);
+pub static LPF_FREQ: ParamDef = def!(
+    "lpf.freq",
+    "LPF frequency",
+    LPF,
+    FREQ,
+    freq(20, 20001),
+    Admin,
+    20001
+);
+pub static LPF_TYPE_IN: ParamDef = def!(
+    "lpf.type",
+    "LPF slope",
+    LPF,
+    TYPE,
+    Kind::Enum(XOVER_TYPES_INPUT),
+    Admin,
+    0x01
+);
+pub static LPF_TYPE_OUT: ParamDef = def!(
+    "lpf.type",
+    "LPF slope",
+    LPF,
+    TYPE,
+    Kind::Enum(XOVER_TYPES_OUTPUT),
+    Speaker,
+    0x23
+);
 pub static LPF_ON: ParamDef = def!("lpf.on", "LPF on", LPF, ON, Kind::Bool, Admin, 0);
 
-pub static PEQ_TYPE: ParamDef = def!("peq.type", "Type", PEQ, TYPE, Kind::Enum(PEQ_TYPES), Admin, filter::BELL as i64);
-pub static PEQ_FREQ: ParamDef = def!("peq.freq", "Frequency", PEQ, FREQ, freq(20, 20000), Admin, 1000);
+pub static PEQ_TYPE: ParamDef = def!(
+    "peq.type",
+    "Type",
+    PEQ,
+    TYPE,
+    Kind::Enum(PEQ_TYPES),
+    Admin,
+    filter::BELL as i64
+);
+pub static PEQ_FREQ: ParamDef = def!(
+    "peq.freq",
+    "Frequency",
+    PEQ,
+    FREQ,
+    freq(20, 20000),
+    Admin,
+    1000
+);
 pub static PEQ_Q: ParamDef = def!("peq.q", "Q", PEQ, Q, num(2, 250, 10.0, Unit::Q), Admin, 10);
-pub static PEQ_GAIN: ParamDef = def!("peq.gain", "Gain", PEQ, GAIN, num(-1200, 1200, 100.0, Unit::Db), Admin, 0);
+pub static PEQ_GAIN: ParamDef = def!(
+    "peq.gain",
+    "Gain",
+    PEQ,
+    GAIN,
+    num(-1200, 1200, 100.0, Unit::Db),
+    Admin,
+    0
+);
 pub static PEQ_ON: ParamDef = def!("peq.on", "Band on", PEQ, ON, Kind::Bool, Admin, 0);
 
-pub static LIM_THRESHOLD_IN: ParamDef =
-    def!("limiter.threshold", "Limiter threshold", LIMITER, THRESHOLD, num(-4800, 2400, 100.0, Unit::Db), Admin, 2400);
+pub static LIM_THRESHOLD_IN: ParamDef = def!(
+    "limiter.threshold",
+    "Limiter threshold",
+    LIMITER,
+    THRESHOLD,
+    num(-4800, 2400, 100.0, Unit::Db),
+    Admin,
+    2400
+);
 /// Output limiter: the developer skin caps it at +12.6 dB, the factory
 /// amp-protection setting. dspctl never exceeds it.
-pub static LIM_THRESHOLD_OUT: ParamDef =
-    def!("limiter.threshold", "Limiter threshold", LIMITER, THRESHOLD, num(-4800, 1260, 100.0, Unit::Db), Speaker, 1260);
-pub static LIM_RELEASE: ParamDef =
-    def!("limiter.release", "Limiter release", LIMITER, RELEASE, num(10, 10000, 1.0, Unit::Ms), Admin, 50);
-pub static LIM_ATTACK: ParamDef =
-    def!("limiter.attack", "Limiter attack", COMPRESSOR, ATTACK, num(4, 10000, 1.0, Unit::Ms), Admin, 10);
+pub static LIM_THRESHOLD_OUT: ParamDef = def!(
+    "limiter.threshold",
+    "Limiter threshold",
+    LIMITER,
+    THRESHOLD,
+    num(-4800, 1260, 100.0, Unit::Db),
+    Speaker,
+    1260
+);
+pub static LIM_RELEASE: ParamDef = def!(
+    "limiter.release",
+    "Limiter release",
+    LIMITER,
+    RELEASE,
+    num(10, 10000, 1.0, Unit::Ms),
+    Admin,
+    50
+);
+pub static LIM_ATTACK: ParamDef = def!(
+    "limiter.attack",
+    "Limiter attack",
+    COMPRESSOR,
+    ATTACK,
+    num(4, 10000, 1.0, Unit::Ms),
+    Admin,
+    10
+);
 
-pub static COMP_GAIN: ParamDef = def!("comp.gain", "Make-up gain", COMPRESSOR, GAIN, num(-1200, 1200, 100.0, Unit::Db), Admin, 0);
-pub static COMP_RELEASE: ParamDef = def!("comp.release", "Release", COMPRESSOR, RELEASE, num(1, 10000, 1.0, Unit::Ms), Admin, 100);
-pub static COMP_HOLD: ParamDef = def!("comp.hold", "Hold", COMPRESSOR, HOLD, num(1, 10000, 1.0, Unit::Ms), Admin, 100);
-pub static COMP_RATIO: ParamDef = def!("comp.ratio", "Ratio", COMPRESSOR, RATIO, num(12, 250, 10.0, Unit::Ratio), Admin, 100);
+pub static COMP_GAIN: ParamDef = def!(
+    "comp.gain",
+    "Make-up gain",
+    COMPRESSOR,
+    GAIN,
+    num(-1200, 1200, 100.0, Unit::Db),
+    Admin,
+    0
+);
+pub static COMP_RELEASE: ParamDef = def!(
+    "comp.release",
+    "Release",
+    COMPRESSOR,
+    RELEASE,
+    num(1, 10000, 1.0, Unit::Ms),
+    Admin,
+    100
+);
+pub static COMP_HOLD: ParamDef = def!(
+    "comp.hold",
+    "Hold",
+    COMPRESSOR,
+    HOLD,
+    num(1, 10000, 1.0, Unit::Ms),
+    Admin,
+    100
+);
+pub static COMP_RATIO: ParamDef = def!(
+    "comp.ratio",
+    "Ratio",
+    COMPRESSOR,
+    RATIO,
+    num(12, 250, 10.0, Unit::Ratio),
+    Admin,
+    100
+);
 
-pub static BLC_TYPE: ParamDef = def!("blc.type", "Band filter", PEQ, TYPE, Kind::Enum(BLC_TYPES), Admin, 133);
-pub static BLC_FREQ: ParamDef = def!("blc.freq", "Band frequency", PEQ, FREQ, freq(20, 20000), Admin, 1000);
-pub static BLC_Q: ParamDef = def!("blc.q", "Band Q", PEQ, Q, num(5, 250, 10.0, Unit::Q), Admin, 10);
+pub static BLC_TYPE: ParamDef = def!(
+    "blc.type",
+    "Band filter",
+    PEQ,
+    TYPE,
+    Kind::Enum(BLC_TYPES),
+    Admin,
+    133
+);
+pub static BLC_FREQ: ParamDef = def!(
+    "blc.freq",
+    "Band frequency",
+    PEQ,
+    FREQ,
+    freq(20, 20000),
+    Admin,
+    1000
+);
+pub static BLC_Q: ParamDef = def!(
+    "blc.q",
+    "Band Q",
+    PEQ,
+    Q,
+    num(5, 250, 10.0, Unit::Q),
+    Admin,
+    10
+);
 pub static BLC_ON: ParamDef = def!("blc.on", "Band enable", PEQ, ON, Kind::Bool, Speaker, 1);
-pub static BLC_THRESHOLD: ParamDef =
-    def!("blc.threshold", "Threshold", COMPRESSOR, THRESHOLD, num(-4800, 2400, 100.0, Unit::Db), Admin, 2400);
-pub static BLC_RATIO: ParamDef = def!("blc.ratio", "Ratio", COMPRESSOR, RATIO, num(12, 250, 10.0, Unit::Ratio), Admin, 100);
-pub static BLC_ATTACK: ParamDef = def!("blc.attack", "Attack", COMPRESSOR, ATTACK, num(10, 10000, 1.0, Unit::Ms), Admin, 100);
-pub static BLC_RELEASE: ParamDef = def!("blc.release", "Release", COMPRESSOR, RELEASE, num(10, 10000, 1.0, Unit::Ms), Admin, 100);
+pub static BLC_THRESHOLD: ParamDef = def!(
+    "blc.threshold",
+    "Threshold",
+    COMPRESSOR,
+    THRESHOLD,
+    num(-4800, 2400, 100.0, Unit::Db),
+    Admin,
+    2400
+);
+pub static BLC_RATIO: ParamDef = def!(
+    "blc.ratio",
+    "Ratio",
+    COMPRESSOR,
+    RATIO,
+    num(12, 250, 10.0, Unit::Ratio),
+    Admin,
+    100
+);
+pub static BLC_ATTACK: ParamDef = def!(
+    "blc.attack",
+    "Attack",
+    COMPRESSOR,
+    ATTACK,
+    num(10, 10000, 1.0, Unit::Ms),
+    Admin,
+    100
+);
+pub static BLC_RELEASE: ParamDef = def!(
+    "blc.release",
+    "Release",
+    COMPRESSOR,
+    RELEASE,
+    num(10, 10000, 1.0, Unit::Ms),
+    Admin,
+    100
+);
 
-pub static MIXER: ParamDef = def!("mixer", "Mix", MIXER, GAIN, num(-4800, 0, 100.0, Unit::Db), Admin, -4800);
+pub static MIXER: ParamDef = def!(
+    "mixer",
+    "Mix",
+    MIXER,
+    GAIN,
+    num(-4800, 0, 100.0, Unit::Db),
+    Admin,
+    -4800
+);
 pub static LINK: ParamDef = def!("link", "Link pair", LINK, LINK, Kind::Bool, Admin, 0);
 
 // ---- global parameters ------------------------------------------------------
 
-pub static UNIT_NAME: ParamDef = def!("unit.name", "Unit name", GLOBAL, SHORT_NAME, Kind::Text(16), User, 0);
-pub static SW_VERSION: ParamDef = def!("unit.sw_version", "Firmware version", GLOBAL, SW_VERSION, Kind::ReadOnly, User, 0);
-pub static BUILD_NUMBER: ParamDef = def!("unit.build", "Build number", GLOBAL, BUILD_NUMBER, Kind::ReadOnly, User, 0);
-pub static MODEL_FIRMWARE: ParamDef = def!("unit.model_firmware", "Model firmware", GLOBAL, MODEL_FIRMWARE, Kind::ReadOnly, User, 0);
-pub static MODEL_NAME: ParamDef = def!("unit.model_name", "Model", GLOBAL, MODEL_NAME, Kind::ReadOnly, User, 0);
-pub static CURRENT_USER: ParamDef = def!("unit.user", "Current user", GLOBAL, CURRENT_USER, Kind::ReadOnly, User, 5);
-pub static ACCESS_RIGHTS: ParamDef = def!("unit.access", "Access rights", GLOBAL, ACCESS_RIGHTS, Kind::ReadOnly, User, 0);
-pub static HW_STATUS: ParamDef = def!("unit.status", "Status flags", GLOBAL, HARDWARE_STATUS_FLAGS, Kind::ReadOnly, User, 0);
-pub static STANDBY_DELAY: ParamDef =
-    def!("unit.standby_delay", "Auto standby", GLOBAL, STANDBY_DELAY, num(0, 1_800_000, 60000.0, Unit::Minutes), Admin, 900_000);
-pub static STARTUP_PRESET: ParamDef = def!("unit.startup_preset", "Startup preset", GLOBAL, STARTUP_PRESET, Kind::ReadOnly, Admin, 1);
-pub static IP: ParamDef = def!("unit.ip", "IP address", GLOBAL, IP, Kind::ReadOnly, Admin, 0);
-pub static SUBNET: ParamDef = def!("unit.subnet", "Subnet mask", GLOBAL, SUBNET_MASK, Kind::ReadOnly, Admin, 0);
-pub static CHECK_PASSWORD: ParamDef = def!("unit.login", "Password", GLOBAL, CHECK_PASSWORD, Kind::Text(8), User, 0);
-pub static PRESET_NUMBER: ParamDef = def!("preset.number", "Preset number", PRESET_GLOBAL, PRESET_NUMBER, num(1, 100, 1.0, Unit::None), User, 1);
-pub static PRESET_NAME: ParamDef = def!("preset.name", "Preset name", PRESET_GLOBAL, SHORT_NAME, Kind::Text(16), User, 0);
-pub static COMMAND: ParamDef = def!("command", "Command", COMMAND, COMMAND, Kind::Command, User, 0);
+pub static UNIT_NAME: ParamDef = def!(
+    "unit.name",
+    "Unit name",
+    GLOBAL,
+    SHORT_NAME,
+    Kind::Text(16),
+    User,
+    0
+);
+pub static SW_VERSION: ParamDef = def!(
+    "unit.sw_version",
+    "Firmware version",
+    GLOBAL,
+    SW_VERSION,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static BUILD_NUMBER: ParamDef = def!(
+    "unit.build",
+    "Build number",
+    GLOBAL,
+    BUILD_NUMBER,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static MODEL_FIRMWARE: ParamDef = def!(
+    "unit.model_firmware",
+    "Model firmware",
+    GLOBAL,
+    MODEL_FIRMWARE,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static MODEL_NAME: ParamDef = def!(
+    "unit.model_name",
+    "Model",
+    GLOBAL,
+    MODEL_NAME,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static CURRENT_USER: ParamDef = def!(
+    "unit.user",
+    "Current user",
+    GLOBAL,
+    CURRENT_USER,
+    Kind::ReadOnly,
+    User,
+    5
+);
+pub static ACCESS_RIGHTS: ParamDef = def!(
+    "unit.access",
+    "Access rights",
+    GLOBAL,
+    ACCESS_RIGHTS,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static HW_STATUS: ParamDef = def!(
+    "unit.status",
+    "Status flags",
+    GLOBAL,
+    HARDWARE_STATUS_FLAGS,
+    Kind::ReadOnly,
+    User,
+    0
+);
+pub static STANDBY_DELAY: ParamDef = def!(
+    "unit.standby_delay",
+    "Auto standby",
+    GLOBAL,
+    STANDBY_DELAY,
+    num(0, 1_800_000, 60000.0, Unit::Minutes),
+    Admin,
+    900_000
+);
+pub static STARTUP_PRESET: ParamDef = def!(
+    "unit.startup_preset",
+    "Startup preset",
+    GLOBAL,
+    STARTUP_PRESET,
+    Kind::ReadOnly,
+    Admin,
+    1
+);
+pub static IP: ParamDef = def!(
+    "unit.ip",
+    "IP address",
+    GLOBAL,
+    IP,
+    Kind::ReadOnly,
+    Admin,
+    0
+);
+pub static SUBNET: ParamDef = def!(
+    "unit.subnet",
+    "Subnet mask",
+    GLOBAL,
+    SUBNET_MASK,
+    Kind::ReadOnly,
+    Admin,
+    0
+);
+pub static CHECK_PASSWORD: ParamDef = def!(
+    "unit.login",
+    "Password",
+    GLOBAL,
+    CHECK_PASSWORD,
+    Kind::Text(8),
+    User,
+    0
+);
+pub static PRESET_NUMBER: ParamDef = def!(
+    "preset.number",
+    "Preset number",
+    PRESET_GLOBAL,
+    PRESET_NUMBER,
+    num(1, 100, 1.0, Unit::None),
+    User,
+    1
+);
+pub static PRESET_NAME: ParamDef = def!(
+    "preset.name",
+    "Preset name",
+    PRESET_GLOBAL,
+    SHORT_NAME,
+    Kind::Text(16),
+    User,
+    0
+);
+pub static COMMAND: ParamDef = def!(
+    "command",
+    "Command",
+    COMMAND,
+    COMMAND,
+    Kind::Command,
+    User,
+    0
+);
 
 /// Static description of a supported model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -338,7 +744,10 @@ pub const COMMANDS: &[(u8, &str)] = &[
     (command::GOTO_STANDBY, "Standby"),
     (command::EXIT_STANDBY, "Wake up"),
     (command::LOCATE, "Locate"),
-    (command::ACTIVATE_NEW_NETWORK_SETTINGS, "Apply network settings"),
+    (
+        command::ACTIVATE_NEW_NETWORK_SETTINGS,
+        "Apply network settings",
+    ),
 ];
 
 /// HW status flag bits (13,35).
@@ -375,7 +784,11 @@ impl Model {
     }
 
     pub fn peq_bands(&self, ch: u8) -> u8 {
-        if ch >= OUTPUT_BASE { self.output_peq_bands } else { self.input_peq_bands }
+        if ch >= OUTPUT_BASE {
+            self.output_peq_bands
+        } else {
+            self.input_peq_bands
+        }
     }
 
     /// Index of the first BLC band filter in struct PEQ.
@@ -390,7 +803,12 @@ impl Model {
         let out = ch >= OUTPUT_BASE;
         let k = |s: StructId, m: MemberId, i: u8| Key::new(s, m, ch, i);
         let mut v = Vec::new();
-        let mut p = |def: &'static ParamDef, idx: u8| v.push(Param { def, key: k(def.struct_id, def.member_id, idx) });
+        let mut p = |def: &'static ParamDef, idx: u8| {
+            v.push(Param {
+                def,
+                key: k(def.struct_id, def.member_id, idx),
+            })
+        };
         if !out {
             p(&INPUT_SELECT, 0);
         }
@@ -427,7 +845,14 @@ impl Model {
                 p(d, 1 + n);
             }
         }
-        p(if out { &LIM_THRESHOLD_OUT } else { &LIM_THRESHOLD_IN }, 0);
+        p(
+            if out {
+                &LIM_THRESHOLD_OUT
+            } else {
+                &LIM_THRESHOLD_IN
+            },
+            0,
+        );
         p(&LIM_RELEASE, 0);
         p(&LIM_ATTACK, 0);
         if out {
@@ -442,7 +867,10 @@ impl Model {
     }
 
     pub fn global_params(&self) -> Vec<Param> {
-        let g = |def: &'static ParamDef| Param { def, key: Key::new(def.struct_id, def.member_id, 0, 0) };
+        let g = |def: &'static ParamDef| Param {
+            def,
+            key: Key::new(def.struct_id, def.member_id, 0, 0),
+        };
         vec![
             g(&UNIT_NAME),
             g(&SW_VERSION),
@@ -463,7 +891,9 @@ impl Model {
 
     /// Preset slot names (9,16,n,0), n = 1..=presets.
     pub fn preset_name_keys(&self) -> Vec<Key> {
-        (1..=self.presets).map(|n| Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0)).collect()
+        (1..=self.presets)
+            .map(|n| Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0))
+            .collect()
     }
 
     /// All parameters dspctl knows for this model.
@@ -477,11 +907,20 @@ impl Model {
 
     /// Look up the descriptor of a key.
     pub fn param(&self, key: &Key) -> Option<Param> {
-        if key.struct_id == StructId::PRESET_GLOBAL && key.member_id == MemberId::SHORT_NAME && key.channel > 0 {
-            return Some(Param { def: &PRESET_NAME, key: *key });
+        if key.struct_id == StructId::PRESET_GLOBAL
+            && key.member_id == MemberId::SHORT_NAME
+            && key.channel > 0
+        {
+            return Some(Param {
+                def: &PRESET_NAME,
+                key: *key,
+            });
         }
         if key.struct_id == StructId::COMMAND {
-            return Some(Param { def: &COMMAND, key: *key });
+            return Some(Param {
+                def: &COMMAND,
+                key: *key,
+            });
         }
         self.all_params().into_iter().find(|p| p.key == *key)
     }
@@ -491,7 +930,8 @@ impl Model {
 /// (clamped) or an error for writes dspctl refuses.
 pub fn check_write(model: &Model, key: &Key, raw: i64) -> Result<i64, String> {
     if key.struct_id == StructId::COMMAND {
-        if command::FORBIDDEN.contains(&key.index) || !COMMANDS.iter().any(|(c, _)| *c == key.index) {
+        if command::FORBIDDEN.contains(&key.index) || !COMMANDS.iter().any(|(c, _)| *c == key.index)
+        {
             return Err(format!("command {} is not allowed", key.index));
         }
         return Ok(1);
@@ -530,10 +970,20 @@ mod tests {
         let m = &SBD44_D4;
         assert_eq!(m.channels().count(), 8);
         let in1 = m.channel_params(0);
-        assert!(in1.iter().any(|p| p.key == Key::new(StructId::PEQ, MemberId::FREQ, 0, 14)));
+        assert!(
+            in1.iter()
+                .any(|p| p.key == Key::new(StructId::PEQ, MemberId::FREQ, 0, 14))
+        );
         let out1 = m.channel_params(128);
-        assert!(!out1.iter().any(|p| p.key == Key::new(StructId::PEQ, MemberId::FREQ, 128, 14)));
-        assert!(out1.iter().any(|p| p.key == Key::new(StructId::MIXER, MemberId::GAIN, 128, 3)));
+        assert!(
+            !out1
+                .iter()
+                .any(|p| p.key == Key::new(StructId::PEQ, MemberId::FREQ, 128, 14))
+        );
+        assert!(
+            out1.iter()
+                .any(|p| p.key == Key::new(StructId::MIXER, MemberId::GAIN, 128, 3))
+        );
         // Keys are unique.
         let all = m.all_params();
         let mut keys: Vec<_> = all.iter().map(|p| p.key).collect();
@@ -552,9 +1002,19 @@ mod tests {
 
     #[test]
     fn forbidden_commands() {
-        let k = Key::new(StructId::COMMAND, MemberId::COMMAND, 0, command::STORE_FACTORY_DEFAULTS);
+        let k = Key::new(
+            StructId::COMMAND,
+            MemberId::COMMAND,
+            0,
+            command::STORE_FACTORY_DEFAULTS,
+        );
         assert!(check_write(&SBD44_D4, &k, 1).is_err());
-        let k = Key::new(StructId::COMMAND, MemberId::COMMAND, 0, command::LOAD_PRESET);
+        let k = Key::new(
+            StructId::COMMAND,
+            MemberId::COMMAND,
+            0,
+            command::LOAD_PRESET,
+        );
         assert_eq!(check_write(&SBD44_D4, &k, 1), Ok(1));
         let k = Key::new(StructId::GLOBAL, MemberId::MODEL_NUMBER, 0, 0);
         assert!(check_write(&SBD44_D4, &k, 1).is_err());

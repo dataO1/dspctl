@@ -4,16 +4,20 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use dspctl_client::proto::key::{Key, MemberId, StructId, OUTPUT_BASE};
-use dspctl_client::proto::model::{Kind, Layer, Param, COMMANDS};
+use dspctl_client::proto::key::{Key, MemberId, OUTPUT_BASE, StructId};
+use dspctl_client::proto::model::{COMMANDS, Kind, Layer, Param};
 use dspctl_client::proto::setup::{Issue, Setup};
 use dspctl_client::proto::value::Value;
 use dspctl_client::{ConnectOptions, Event, UnitHandle};
 
 #[derive(Parser)]
-#[command(name = "dspctl", version, about = "Control ALLDSP-based amplifiers over the network")]
+#[command(
+    name = "dspctl",
+    version,
+    about = "Control ALLDSP-based amplifiers over the network"
+)]
 struct Cli {
     /// Unit address (host or host:port). Not needed for `discover`.
     #[arg(short, long, env = "DSPCTL_UNIT", global = true)]
@@ -143,8 +147,15 @@ enum PresetOp {
 }
 
 fn parse_addr(s: &str) -> Result<SocketAddr> {
-    let with_port = if s.contains(':') { s.to_string() } else { format!("{s}:{}", dspctl_client::proto::CONTROL_PORT) };
-    with_port.to_socket_addrs()?.next().ok_or_else(|| anyhow!("cannot resolve {s}"))
+    let with_port = if s.contains(':') {
+        s.to_string()
+    } else {
+        format!("{s}:{}", dspctl_client::proto::CONTROL_PORT)
+    };
+    with_port
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow!("cannot resolve {s}"))
 }
 
 fn channel_from(s: &str) -> Result<u8> {
@@ -161,9 +172,7 @@ fn channel_from(s: &str) -> Result<u8> {
             return Ok(OUTPUT_BASE + n - 1);
         }
     }
-    bail!("unknown channel {s} (use in1..in4, out1..out4, global)")
-}
-
+    bail!("unknown channel {s} (use in1..in4, out1..out4, unit)")
 }
 
 /// Selector text for a parameter: the setup-file path (`out1.peq.3.freq`),
@@ -174,9 +183,17 @@ fn selector_of(p: &Param, _global: bool) -> String {
 
 fn all_params(h: &UnitHandle) -> Vec<(String, Param)> {
     let m = h.model();
-    let mut v: Vec<(String, Param)> = m.global_params().into_iter().map(|p| (selector_of(&p, true), p)).collect();
+    let mut v: Vec<(String, Param)> = m
+        .global_params()
+        .into_iter()
+        .map(|p| (selector_of(&p, true), p))
+        .collect();
     for ch in m.channels() {
-        v.extend(m.channel_params(ch).into_iter().map(|p| (selector_of(&p, false), p)));
+        v.extend(
+            m.channel_params(ch)
+                .into_iter()
+                .map(|p| (selector_of(&p, false), p)),
+        );
     }
     v
 }
@@ -191,7 +208,10 @@ fn resolve(h: &UnitHandle, sel: &str) -> Result<Vec<(String, Param)>> {
         return Ok(exact);
     }
     // Prefix match: `in1` or `out2.peq`.
-    let pre: Vec<_> = all.into_iter().filter(|(s, _)| s.starts_with(&format!("{sel}."))).collect();
+    let pre: Vec<_> = all
+        .into_iter()
+        .filter(|(s, _)| s.starts_with(&format!("{sel}.")))
+        .collect();
     if pre.is_empty() {
         bail!("no parameter matches {sel:?} (see `dspctl params`)");
     }
@@ -221,7 +241,12 @@ fn parse_value(p: &Param, text: &str) -> Result<Value> {
                 .find(|(_, n)| n.to_ascii_lowercase() == t)
                 .map(|(v, _)| *v)
                 .or_else(|| text.parse().ok())
-                .ok_or_else(|| anyhow!("one of: {}", opts.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", ")))?;
+                .ok_or_else(|| {
+                    anyhow!(
+                        "one of: {}",
+                        opts.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", ")
+                    )
+                })?;
             Value::Int(raw)
         }
         Kind::Number { .. } => {
@@ -234,10 +259,19 @@ fn parse_value(p: &Param, text: &str) -> Result<Value> {
 }
 
 async fn connect(cli: &Cli) -> Result<UnitHandle> {
-    let unit = cli.unit.as_deref().ok_or_else(|| anyhow!("--unit <host> is required (or DSPCTL_UNIT)"))?;
+    let unit = cli
+        .unit
+        .as_deref()
+        .ok_or_else(|| anyhow!("--unit <host> is required (or DSPCTL_UNIT)"))?;
     let addr = parse_addr(unit)?;
-    let opts = ConnectOptions { installer_mode: cli.installer, read_only: cli.read_only, ..Default::default() };
-    let h = dspctl_client::connect(addr, None, opts).await.with_context(|| format!("connecting to {addr}"))?;
+    let opts = ConnectOptions {
+        installer_mode: cli.installer,
+        read_only: cli.read_only,
+        ..Default::default()
+    };
+    let h = dspctl_client::connect(addr, None, opts)
+        .await
+        .with_context(|| format!("connecting to {addr}"))?;
     Ok(h)
 }
 
@@ -276,7 +310,10 @@ async fn main() -> Result<()> {
         1 => "info,dspctl_client=debug",
         _ => "debug",
     };
-    tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| filter.into())).with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| filter.into()))
+        .with_writer(std::io::stderr)
+        .init();
 
     match &cli.cmd {
         Cmd::Discover { hosts, seconds } => {
@@ -313,25 +350,47 @@ async fn main() -> Result<()> {
             let m = &dspctl_client::proto::model::SBD44_D4;
             let mut list: Vec<(String, Param)> = Vec::new();
             match channel.as_deref() {
-                Some("unit" | "global") => list.extend(m.global_params().into_iter().map(|p| (selector_of(&p, true), p))),
-                Some(c) => list.extend(m.channel_params(channel_from(c)?).into_iter().map(|p| (selector_of(&p, false), p))),
+                Some("unit" | "global") => list.extend(
+                    m.global_params()
+                        .into_iter()
+                        .map(|p| (selector_of(&p, true), p)),
+                ),
+                Some(c) => list.extend(
+                    m.channel_params(channel_from(c)?)
+                        .into_iter()
+                        .map(|p| (selector_of(&p, false), p)),
+                ),
                 None => {
-                    list.extend(m.global_params().into_iter().map(|p| (selector_of(&p, true), p)));
+                    list.extend(
+                        m.global_params()
+                            .into_iter()
+                            .map(|p| (selector_of(&p, true), p)),
+                    );
                     for ch in m.channels() {
-                        list.extend(m.channel_params(ch).into_iter().map(|p| (selector_of(&p, false), p)));
+                        list.extend(
+                            m.channel_params(ch)
+                                .into_iter()
+                                .map(|p| (selector_of(&p, false), p)),
+                        );
                     }
                 }
             }
             for (sel, p) in list {
                 let range = match p.def.kind {
-                    Kind::Number { min, max, .. } => format!("{} .. {}", p.def.display(min), p.def.display(max)),
+                    Kind::Number { min, max, .. } => {
+                        format!("{} .. {}", p.def.display(min), p.def.display(max))
+                    }
                     Kind::Enum(o) => o.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(" | "),
                     Kind::Bool => "on | off".into(),
                     Kind::Text(n) => format!("text({n})"),
                     Kind::ReadOnly => "read-only".into(),
                     Kind::Command => "command".into(),
                 };
-                println!("{sel:<28} {:<22} {:?}  {range}", p.key.to_string(), p.def.layer);
+                println!(
+                    "{sel:<28} {:<22} {:?}  {range}",
+                    p.key.to_string(),
+                    p.def.layer
+                );
             }
         }
         Cmd::Info => {
@@ -349,13 +408,25 @@ async fn main() -> Result<()> {
             for p in globals {
                 let v = st.get(&p.key);
                 let text = match (p.def.id, v) {
-                    ("unit.sw_version", Some(Value::Int(i))) => format!("{}.{}.{}", (i >> 16) & 255, (i >> 8) & 255, i & 255),
-                    ("unit.user", Some(Value::Int(i))) => dspctl_client::proto::key::user::name(*i as u32).to_string(),
+                    ("unit.sw_version", Some(Value::Int(i))) => {
+                        format!("{}.{}.{}", (i >> 16) & 255, (i >> 8) & 255, i & 255)
+                    }
+                    ("unit.user", Some(Value::Int(i))) => {
+                        dspctl_client::proto::key::user::name(*i as u32).to_string()
+                    }
                     ("unit.status" | "unit.access", Some(Value::Int(i))) => format!("0x{i:08x}"),
-                    ("unit.ip" | "unit.subnet", Some(Value::Int(i))) => std::net::Ipv4Addr::from(*i as u32).to_string(),
+                    ("unit.ip" | "unit.subnet", Some(Value::Int(i))) => {
+                        std::net::Ipv4Addr::from(*i as u32).to_string()
+                    }
                     _ => show(&p, v),
                 };
-                println!("{:<12} {text}", p.def.id.trim_start_matches("unit.").trim_start_matches("preset."));
+                println!(
+                    "{:<12} {text}",
+                    p.def
+                        .id
+                        .trim_start_matches("unit.")
+                        .trim_start_matches("preset.")
+                );
             }
             h.close().await;
         }
@@ -408,7 +479,10 @@ async fn main() -> Result<()> {
             if *presets {
                 for k in h.model().preset_name_keys() {
                     if let Some(v) = st.get(&k) {
-                        map.insert(format!("preset.{}.name", k.channel), serde_json::to_value(v)?);
+                        map.insert(
+                            format!("preset.{}.name", k.channel),
+                            serde_json::to_value(v)?,
+                        );
                     }
                 }
             }
@@ -427,7 +501,10 @@ async fn main() -> Result<()> {
         }
         Cmd::Restore { file, yes } => {
             let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
-            let values = doc.get("values_raw").and_then(|v| v.as_object()).ok_or_else(|| anyhow!("not a dspctl dump"))?;
+            let values = doc
+                .get("values_raw")
+                .and_then(|v| v.as_object())
+                .ok_or_else(|| anyhow!("not a dspctl dump"))?;
             let h = connect(&cli).await?;
             let all = all_params(&h);
             let mut writes = Vec::new();
@@ -485,7 +562,9 @@ async fn main() -> Result<()> {
             let n = name.to_ascii_lowercase();
             let code = COMMANDS
                 .iter()
-                .find(|(_, label)| label.to_ascii_lowercase() == n || label.to_ascii_lowercase().starts_with(&n))
+                .find(|(_, label)| {
+                    label.to_ascii_lowercase() == n || label.to_ascii_lowercase().starts_with(&n)
+                })
                 .map(|(c, _)| *c)
                 .or(match n.as_str() {
                     "wake" => Some(dspctl_client::proto::key::command::EXIT_STANDBY),
@@ -510,14 +589,18 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(800)).await;
             read_and_wait(&h, &[k]).await?;
             let u = h.state().int(&k).unwrap_or(-1);
-            println!("user level: {}", dspctl_client::proto::key::user::name(u as u32));
+            println!(
+                "user level: {}",
+                dspctl_client::proto::key::user::name(u as u32)
+            );
             h.close().await;
         }
         Cmd::Meters { seconds } => {
             let h = connect(&cli).await?;
             h.want_meters(true);
             let mut rx = h.subscribe();
-            let end = (*seconds > 0.0).then(|| tokio::time::Instant::now() + Duration::from_secs_f64(*seconds));
+            let end = (*seconds > 0.0)
+                .then(|| tokio::time::Instant::now() + Duration::from_secs_f64(*seconds));
             loop {
                 let ev = match end {
                     Some(t) => match tokio::time::timeout_at(t, rx.recv()).await {
@@ -528,7 +611,12 @@ async fn main() -> Result<()> {
                 };
                 match ev {
                     Ok(Event::Meters(m)) => {
-                        let f = |v: &[i8]| v.iter().map(|x| format!("{x:>5}")).collect::<Vec<_>>().join("");
+                        let f = |v: &[i8]| {
+                            v.iter()
+                                .map(|x| format!("{x:>5}"))
+                                .collect::<Vec<_>>()
+                                .join("")
+                        };
                         print!(
                             "\rin {} | out {} | gr in {} | gr out {} | {}°C   ",
                             f(&m.vu_in),
@@ -555,11 +643,16 @@ async fn main() -> Result<()> {
             loop {
                 match rx.recv().await {
                     Ok(Event::Value(k, v)) => {
-                        let text = model.param(&k).map(|p| show(&p, Some(&v))).unwrap_or_else(|| v.to_string());
+                        let text = model
+                            .param(&k)
+                            .map(|p| show(&p, Some(&v)))
+                            .unwrap_or_else(|| v.to_string());
                         println!("{k} = {text}");
                     }
                     Ok(Event::Connection(s)) => println!("connection: {s:?}"),
-                    Ok(Event::WriteMismatch { key, sent, echoed }) => println!("{key}: sent {sent}, unit has {echoed}"),
+                    Ok(Event::WriteMismatch { key, sent, echoed }) => {
+                        println!("{key}: sent {sent}, unit has {echoed}")
+                    }
                     Ok(Event::WriteFailed(k)) => println!("{k}: write failed"),
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => break,
@@ -582,7 +675,8 @@ fn write_text(output: &Option<PathBuf>, text: &str) -> Result<()> {
 }
 
 fn load_setup(file: &PathBuf) -> Result<Setup> {
-    let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     Setup::from_toml(&text).map_err(|e| anyhow!("{}: {e}", file.display()))
 }
 
@@ -610,8 +704,16 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let setup = load_setup(file)?;
             let (writes, issues) = setup.resolve(model);
             let fatal = report_issues(&issues);
-            let speaker = writes.iter().filter(|w| w.param.def.layer == Layer::Speaker).count();
-            println!("{} parameters ok, {} issues; {} need --installer (speaker layer)", writes.len(), issues.len(), speaker);
+            let speaker = writes
+                .iter()
+                .filter(|w| w.param.def.layer == Layer::Speaker)
+                .count();
+            println!(
+                "{} parameters ok, {} issues; {} need --installer (speaker layer)",
+                writes.len(),
+                issues.len(),
+                speaker
+            );
             if fatal {
                 bail!("setup has errors");
             }
@@ -621,7 +723,14 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let h = connect(cli).await?;
             full_read(&h).await?;
             let st = h.state();
-            let current = st.text(&Key::new(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, 0, 0)).map(|s| s.trim().to_string());
+            let current = st
+                .text(&Key::new(
+                    StructId::PRESET_GLOBAL,
+                    MemberId::SHORT_NAME,
+                    0,
+                    0,
+                ))
+                .map(|s| s.trim().to_string());
             let setup = Setup::from_values(h.model(), &st.values, name.clone().or(current));
             write_text(output, &setup.to_toml(h.model()))?;
             h.close().await;
@@ -640,34 +749,62 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
                 let cur = st.get(&w.param.key);
                 if cur != Some(&w.value) {
                     n += 1;
-                    println!("{:<28} {} -> {}", w.path, show(&w.param, cur), show(&w.param, Some(&w.value)));
+                    println!(
+                        "{:<28} {} -> {}",
+                        w.path,
+                        show(&w.param, cur),
+                        show(&w.param, Some(&w.value))
+                    );
                 }
             }
             println!("{n} of {} differ", writes.len());
             h.close().await;
             Ok(())
         }
-        SetupOp::Apply { file, yes, force, store, name } => {
+        SetupOp::Apply {
+            file,
+            yes,
+            force,
+            store,
+            name,
+        } => {
             let setup = load_setup(file)?;
             let (writes, issues) = setup.resolve(model);
             if report_issues(&issues) && !force {
                 bail!("setup has errors; fix them or pass --force to skip those entries");
             }
-            let speaker: Vec<&str> = writes.iter().filter(|w| w.param.def.layer == Layer::Speaker).map(|w| w.path.as_str()).collect();
+            let speaker: Vec<&str> = writes
+                .iter()
+                .filter(|w| w.param.def.layer == Layer::Speaker)
+                .map(|w| w.path.as_str())
+                .collect();
             if !speaker.is_empty() && !cli.installer {
                 bail!(
                     "{} speaker-layer parameters (e.g. {}) need --installer; they control crossover/limiter/delay of the outputs",
                     speaker.len(),
-                    speaker.iter().take(3).copied().collect::<Vec<_>>().join(", ")
+                    speaker
+                        .iter()
+                        .take(3)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
             }
             let h = connect(cli).await?;
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
             read_and_wait(&h, &keys).await?;
             let st = h.state();
-            let changes: Vec<&dspctl_client::proto::setup::Write> = writes.iter().filter(|w| st.get(&w.param.key) != Some(&w.value)).collect();
+            let changes: Vec<&dspctl_client::proto::setup::Write> = writes
+                .iter()
+                .filter(|w| st.get(&w.param.key) != Some(&w.value))
+                .collect();
             for w in &changes {
-                println!("{:<28} {} -> {}", w.path, show(&w.param, st.get(&w.param.key)), show(&w.param, Some(&w.value)));
+                println!(
+                    "{:<28} {} -> {}",
+                    w.path,
+                    show(&w.param, st.get(&w.param.key)),
+                    show(&w.param, Some(&w.value))
+                );
             }
             println!("{} of {} parameters change", changes.len(), writes.len());
             if !yes {
@@ -677,19 +814,31 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             }
             let mut rx = h.subscribe();
             for w in &changes {
-                h.set(w.param.key, w.value.clone()).with_context(|| w.path.clone())?;
+                h.set(w.param.key, w.value.clone())
+                    .with_context(|| w.path.clone())?;
             }
-            let want: std::collections::BTreeMap<Key, Value> = changes.iter().map(|w| (w.param.key, w.value.clone())).collect();
+            let want: std::collections::BTreeMap<Key, Value> = changes
+                .iter()
+                .map(|w| (w.param.key, w.value.clone()))
+                .collect();
             let mut problems = Vec::new();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(20 + want.len() as u64 / 10);
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_secs(20 + want.len() as u64 / 10);
             loop {
                 let st = h.state();
-                let pending = want.iter().filter(|(k, v)| st.get(k) != Some(v) && !problems.iter().any(|(pk, _)| pk == *k)).count();
+                let pending = want
+                    .iter()
+                    .filter(|(k, v)| {
+                        st.get(k) != Some(v) && !problems.iter().any(|(pk, _)| pk == *k)
+                    })
+                    .count();
                 if pending == 0 {
                     break;
                 }
                 match tokio::time::timeout_at(deadline, rx.recv()).await {
-                    Ok(Ok(Event::WriteMismatch { key, echoed, .. })) => problems.push((key, format!("unit applied {echoed}"))),
+                    Ok(Ok(Event::WriteMismatch { key, echoed, .. })) => {
+                        problems.push((key, format!("unit applied {echoed}")))
+                    }
                     Ok(Ok(Event::WriteFailed(key))) => problems.push((key, "not confirmed".into())),
                     Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
                     Ok(Err(_)) => bail!("session closed"),
@@ -697,14 +846,28 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
                 }
             }
             for (k, why) in &problems {
-                let path = changes.iter().find(|w| w.param.key == *k).map(|w| w.path.as_str()).unwrap_or("?");
+                let path = changes
+                    .iter()
+                    .find(|w| w.param.key == *k)
+                    .map(|w| w.path.as_str())
+                    .unwrap_or("?");
                 eprintln!("warning: {path}: {why}");
             }
-            println!("applied {} values ({} with problems)", changes.len() - problems.len(), problems.len());
+            println!(
+                "applied {} values ({} with problems)",
+                changes.len() - problems.len(),
+                problems.len()
+            );
             if let Some(n) = store {
-                let pname = name.clone().or(setup.name.clone()).filter(|s| !s.is_empty());
+                let pname = name
+                    .clone()
+                    .or(setup.name.clone())
+                    .filter(|s| !s.is_empty());
                 h.store_preset(*n, pname.as_deref()).await?;
-                println!("stored as preset {n}{}", pname.map(|p| format!(" ({p})")).unwrap_or_default());
+                println!(
+                    "stored as preset {n}{}",
+                    pname.map(|p| format!(" ({p})")).unwrap_or_default()
+                );
             }
             h.close().await;
             Ok(())
@@ -733,9 +896,18 @@ mod tests {
 
     #[test]
     fn selectors_are_unique() {
-        let mut all: Vec<String> = SBD44_D4.global_params().iter().map(|p| selector_of(p, true)).collect();
+        let mut all: Vec<String> = SBD44_D4
+            .global_params()
+            .iter()
+            .map(|p| selector_of(p, true))
+            .collect();
         for ch in SBD44_D4.channels() {
-            all.extend(SBD44_D4.channel_params(ch).iter().map(|p| selector_of(p, false)));
+            all.extend(
+                SBD44_D4
+                    .channel_params(ch)
+                    .iter()
+                    .map(|p| selector_of(p, false)),
+            );
         }
         let n = all.len();
         all.sort();
@@ -750,11 +922,19 @@ mod tests {
 
     #[test]
     fn value_parsing() {
-        let p = SBD44_D4.channel_params(0).into_iter().find(|p| p.def.id == "gain").unwrap();
+        let p = SBD44_D4
+            .channel_params(0)
+            .into_iter()
+            .find(|p| p.def.id == "gain")
+            .unwrap();
         assert_eq!(parse_value(&p, "-6.5").unwrap(), Value::Int(-650));
         assert_eq!(parse_value(&p, "-6.5dB").unwrap(), Value::Int(-650));
         assert_eq!(parse_value(&p, "99").unwrap(), Value::Int(1200)); // clamped
-        let t = SBD44_D4.channel_params(0).into_iter().find(|p| p.def.id == "peq.type").unwrap();
+        let t = SBD44_D4
+            .channel_params(0)
+            .into_iter()
+            .find(|p| p.def.id == "peq.type")
+            .unwrap();
         assert_eq!(parse_value(&t, "low shelf").unwrap(), Value::Int(131));
     }
 }

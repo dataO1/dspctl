@@ -67,13 +67,27 @@ pub struct Setup {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Issue {
     UnknownPath(String),
-    WrongType { path: String, expected: String },
-    Clamped { path: String, requested: String, applied: String },
+    WrongType {
+        path: String,
+        expected: String,
+    },
+    Clamped {
+        path: String,
+        requested: String,
+        applied: String,
+    },
     ReadOnly(String),
     /// Value representable only to the wire resolution (e.g. Q in 0.1 steps).
-    Rounded { path: String, requested: String, applied: String },
+    Rounded {
+        path: String,
+        requested: String,
+        applied: String,
+    },
     /// A dependent value was added or changed (e.g. shelf Q >= 3).
-    Adjusted { path: String, note: String },
+    Adjusted {
+        path: String,
+        note: String,
+    },
 }
 
 impl std::fmt::Display for Issue {
@@ -81,9 +95,23 @@ impl std::fmt::Display for Issue {
         match self {
             Issue::UnknownPath(p) => write!(f, "{p}: unknown parameter"),
             Issue::WrongType { path, expected } => write!(f, "{path}: expected {expected}"),
-            Issue::Clamped { path, requested, applied } => write!(f, "{path}: {requested} is out of range, would apply {applied}"),
+            Issue::Clamped {
+                path,
+                requested,
+                applied,
+            } => write!(
+                f,
+                "{path}: {requested} is out of range, would apply {applied}"
+            ),
             Issue::ReadOnly(p) => write!(f, "{p}: read-only"),
-            Issue::Rounded { path, requested, applied } => write!(f, "{path}: {requested} rounds to {applied} (wire resolution)"),
+            Issue::Rounded {
+                path,
+                requested,
+                applied,
+            } => write!(
+                f,
+                "{path}: {requested} rounds to {applied} (wire resolution)"
+            ),
             Issue::Adjusted { path, note } => write!(f, "{path}: {note}"),
         }
     }
@@ -98,7 +126,11 @@ pub struct Write {
 }
 
 fn channel_label(ch: u8) -> String {
-    if ch >= OUTPUT_BASE { format!("out{}", ch - OUTPUT_BASE + 1) } else { format!("in{}", ch + 1) }
+    if ch >= OUTPUT_BASE {
+        format!("out{}", ch - OUTPUT_BASE + 1)
+    } else {
+        format!("in{}", ch + 1)
+    }
 }
 
 /// Path of a parameter in setup files, e.g. `out1.peq.3.freq`, `in2.gain`,
@@ -119,11 +151,18 @@ pub fn param_path(p: &Param) -> Option<String> {
         return None;
     }
     let ch = channel_label(p.key.channel);
-    let (group, member) = id.split_once('.').map(|(g, m)| (g, Some(m))).unwrap_or((id, None));
+    let (group, member) = id
+        .split_once('.')
+        .map(|(g, m)| (g, Some(m)))
+        .unwrap_or((id, None));
     Some(match (group, member) {
         ("peq", Some(m)) => format!("{ch}.peq.{}.{m}", p.key.index + 1),
         ("blc", Some(m)) => {
-            let band = if p.key.struct_id == StructId::PEQ { p.key.index - Model::BLC_PEQ_BASE + 1 } else { p.key.index };
+            let band = if p.key.struct_id == StructId::PEQ {
+                p.key.index - Model::BLC_PEQ_BASE + 1
+            } else {
+                p.key.index
+            };
             format!("{ch}.blc.{band}.{m}")
         }
         ("mixer", None) => format!("{ch}.mixer.in{}", p.key.index + 1),
@@ -155,9 +194,12 @@ pub fn to_eng(p: &Param, v: &Value) -> Option<EngValue> {
     Some(match (p.def.kind, v) {
         (Kind::Text(_), Value::Str(s)) => EngValue::Text(s.trim_end().to_string()),
         (Kind::Bool, Value::Int(i)) => EngValue::Bool(*i != 0),
-        (Kind::Enum(opts), Value::Int(i)) => {
-            EngValue::Text(opts.iter().find(|(c, _)| c == i).map(|(_, n)| n.to_string()).unwrap_or_else(|| i.to_string()))
-        }
+        (Kind::Enum(opts), Value::Int(i)) => EngValue::Text(
+            opts.iter()
+                .find(|(c, _)| c == i)
+                .map(|(_, n)| n.to_string())
+                .unwrap_or_else(|| i.to_string()),
+        ),
         (Kind::Number { scale, .. }, Value::Int(i)) => EngValue::Number(*i as f64 / scale),
         _ => return None,
     })
@@ -174,19 +216,42 @@ pub fn to_raw(p: &Param, v: &EngValue) -> Result<Value, String> {
             .iter()
             .find(|(_, name)| name.eq_ignore_ascii_case(s.trim()))
             .map(|(c, _)| Value::Int(*c))
-            .ok_or_else(|| format!("one of {}", opts.iter().map(|(_, n)| format!("{n:?}")).collect::<Vec<_>>().join(", "))),
+            .ok_or_else(|| {
+                format!(
+                    "one of {}",
+                    opts.iter()
+                        .map(|(_, n)| format!("{n:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }),
         (Kind::Number { .. }, EngValue::Number(n)) => Ok(Value::Int(p.def.to_raw(*n))),
         (Kind::Number { unit, .. }, _) => Err(format!("a number ({})", unit.suffix())),
         (Kind::Bool, _) => Err("true or false".into()),
         (Kind::Text(n), _) => Err(format!("text (max {n} characters)")),
-        (Kind::Enum(opts), _) => Err(format!("one of {}", opts.iter().map(|(_, n)| format!("{n:?}")).collect::<Vec<_>>().join(", "))),
+        (Kind::Enum(opts), _) => Err(format!(
+            "one of {}",
+            opts.iter()
+                .map(|(_, n)| format!("{n:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
         _ => Err("not settable".into()),
     }
 }
 
-fn flatten(prefix: &str, t: &toml::Table, out: &mut BTreeMap<String, EngValue>, errors: &mut Vec<String>) {
+fn flatten(
+    prefix: &str,
+    t: &toml::Table,
+    out: &mut BTreeMap<String, EngValue>,
+    errors: &mut Vec<String>,
+) {
     for (k, v) in t {
-        let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        let path = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
         match v {
             toml::Value::Table(t) => flatten(&path, t, out, errors),
             toml::Value::Float(f) => {
@@ -222,10 +287,16 @@ impl Setup {
             }
             match v {
                 toml::Value::Table(t) => flatten(k, t, &mut values, &mut errors),
-                _ => errors.push(format!("{k}: top-level keys must be sections like [in1], [out2.peq.1], [unit]")),
+                _ => errors.push(format!(
+                    "{k}: top-level keys must be sections like [in1], [out2.peq.1], [unit]"
+                )),
             }
         }
-        if errors.is_empty() { Ok(Setup { name, values }) } else { Err(errors.join("\n")) }
+        if errors.is_empty() {
+            Ok(Setup { name, values })
+        } else {
+            Err(errors.join("\n"))
+        }
     }
 
     /// Render as TOML, grouped into sections.
@@ -235,7 +306,10 @@ impl Setup {
         out.push_str("# Units: gain/threshold dB, freq Hz, delay ms, align_delay cm, times ms, q and ratio plain.\n");
         out.push_str("# Partial files are fine: only listed parameters are written.\n\n");
         out.push_str("[meta]\n");
-        out.push_str(&format!("name = {:?}\n", self.name.clone().unwrap_or_default()));
+        out.push_str(&format!(
+            "name = {:?}\n",
+            self.name.clone().unwrap_or_default()
+        ));
         // Group by section = path without its last component.
         let mut sections: Vec<(String, Vec<(String, &EngValue)>)> = Vec::new();
         let order: Vec<String> = paths(model).into_iter().map(|(p, _)| p).collect();
@@ -287,7 +361,10 @@ impl Setup {
                 out.insert(path, v);
             }
         }
-        Setup { name: Some("template".into()), values: out }
+        Setup {
+            name: Some("template".into()),
+            values: out,
+        }
     }
 
     /// Resolve against a model: writes to perform plus issues found.
@@ -306,22 +383,40 @@ impl Setup {
                 Ok(value) => {
                     if let (EngValue::Number(req), Value::Int(raw)) = (v, &value) {
                         let applied = p.def.to_eng(*raw);
-                        if (applied - req).abs() > 1e-9 && matches!(p.def.kind, Kind::Number { .. }) {
+                        if (applied - req).abs() > 1e-9 && matches!(p.def.kind, Kind::Number { .. })
+                        {
                             let (min, max) = match p.def.kind {
-                                Kind::Number { min, max, .. } => (p.def.to_eng(min), p.def.to_eng(max)),
+                                Kind::Number { min, max, .. } => {
+                                    (p.def.to_eng(min), p.def.to_eng(max))
+                                }
                                 _ => (applied, applied),
                             };
                             let (requested, applied) = (req.to_string(), p.def.display(*raw));
                             if *req < min || *req > max {
-                                issues.push(Issue::Clamped { path: path.clone(), requested, applied });
+                                issues.push(Issue::Clamped {
+                                    path: path.clone(),
+                                    requested,
+                                    applied,
+                                });
                             } else {
-                                issues.push(Issue::Rounded { path: path.clone(), requested, applied });
+                                issues.push(Issue::Rounded {
+                                    path: path.clone(),
+                                    requested,
+                                    applied,
+                                });
                             }
                         }
                     }
-                    writes.push(Write { path: path.clone(), param: *p, value });
+                    writes.push(Write {
+                        path: path.clone(),
+                        param: *p,
+                        value,
+                    });
                 }
-                Err(expected) => issues.push(Issue::WrongType { path: path.clone(), expected }),
+                Err(expected) => issues.push(Issue::WrongType {
+                    path: path.clone(),
+                    expected,
+                }),
             }
         }
         shelf_q(&index, &mut writes, &mut issues);
@@ -347,13 +442,25 @@ fn shelf_q(index: &BTreeMap<String, Param>, writes: &mut Vec<Write>, issues: &mu
                     && q < 30
                 {
                     w.value = Value::Int(30);
-                    issues.push(Issue::Adjusted { path: qpath, note: "shelf Q raised to 3.0 (unit minimum for shelves)".into() });
+                    issues.push(Issue::Adjusted {
+                        path: qpath,
+                        note: "shelf Q raised to 3.0 (unit minimum for shelves)".into(),
+                    });
                 }
             }
             None => {
                 if let Some(p) = index.get(&qpath) {
-                    writes.push(Write { path: qpath.clone(), param: *p, value: Value::Int(30) });
-                    issues.push(Issue::Adjusted { path: qpath, note: "shelf without q: writing 3.0 (set it explicitly to choose the slope)".into() });
+                    writes.push(Write {
+                        path: qpath.clone(),
+                        param: *p,
+                        value: Value::Int(30),
+                    });
+                    issues.push(Issue::Adjusted {
+                        path: qpath,
+                        note:
+                            "shelf without q: writing 3.0 (set it explicitly to choose the slope)"
+                                .into(),
+                    });
                 }
             }
         }
@@ -374,7 +481,17 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), n);
-        for want in ["in1.gain", "out1.peq.10.freq", "in1.peq.15.q", "out2.mixer.in4", "out1.hpf.type", "in3.blc.4.threshold", "out1.limiter.threshold", "unit.name", "out4.align_delay"] {
+        for want in [
+            "in1.gain",
+            "out1.peq.10.freq",
+            "in1.peq.15.q",
+            "out2.mixer.in4",
+            "out1.hpf.type",
+            "in3.blc.4.threshold",
+            "out1.limiter.threshold",
+            "unit.name",
+            "out4.align_delay",
+        ] {
             assert!(names.iter().any(|p| *p == want), "missing {want}");
         }
     }
@@ -406,21 +523,50 @@ mod tests {
         let s = Setup::from_toml(text).unwrap();
         assert_eq!(s.name.as_deref(), Some("DnB Garden"));
         let (writes, issues) = s.resolve(&SBD44_D4);
-        let get = |path: &str| writes.iter().find(|w| w.path == path).map(|w| (w.param.key, w.value.clone()));
-        assert_eq!(get("in1.gain"), Some((Key::new(StructId::GAIN, MemberId::GAIN, 0, 0), Value::Int(-600))));
+        let get = |path: &str| {
+            writes
+                .iter()
+                .find(|w| w.path == path)
+                .map(|w| (w.param.key, w.value.clone()))
+        };
+        assert_eq!(
+            get("in1.gain"),
+            Some((
+                Key::new(StructId::GAIN, MemberId::GAIN, 0, 0),
+                Value::Int(-600)
+            ))
+        );
         assert_eq!(get("out1.hpf.type").unwrap().1, Value::Int(0x23));
-        assert_eq!(get("out1.peq.1.freq"), Some((Key::new(StructId::PEQ, MemberId::FREQ, 128, 0), Value::Int(128))));
+        assert_eq!(
+            get("out1.peq.1.freq"),
+            Some((
+                Key::new(StructId::PEQ, MemberId::FREQ, 128, 0),
+                Value::Int(128)
+            ))
+        );
         assert_eq!(get("out1.peq.1.q").unwrap().1, Value::Int(18));
         assert_eq!(get("out1.peq.1.gain").unwrap().1, Value::Int(-880));
         assert_eq!(get("out1.limiter.threshold").unwrap().1, Value::Int(1260));
-        assert_eq!(get("out1.mixer.in1"), Some((Key::new(StructId::MIXER, MemberId::GAIN, 128, 0), Value::Int(0))));
+        assert_eq!(
+            get("out1.mixer.in1"),
+            Some((
+                Key::new(StructId::MIXER, MemberId::GAIN, 128, 0),
+                Value::Int(0)
+            ))
+        );
         assert!(issues.contains(&Issue::UnknownPath("out9.gain".into())));
-        assert!(issues.iter().any(|i| matches!(i, Issue::Clamped { path, .. } if path == "out1.limiter.threshold")));
+        assert!(
+            issues.iter().any(
+                |i| matches!(i, Issue::Clamped { path, .. } if path == "out1.limiter.threshold")
+            )
+        );
     }
 
     #[test]
     fn wrong_types_are_reported() {
-        let s = Setup::from_toml("[in1]\ngain = \"loud\"\nmute = 3\n[out1.peq.1]\ntype = \"Wobble\"\n").unwrap();
+        let s =
+            Setup::from_toml("[in1]\ngain = \"loud\"\nmute = 3\n[out1.peq.1]\ntype = \"Wobble\"\n")
+                .unwrap();
         let (writes, issues) = s.resolve(&SBD44_D4);
         assert!(writes.is_empty());
         assert_eq!(issues.len(), 3);
