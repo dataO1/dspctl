@@ -25,8 +25,9 @@ fi
 echo "IPA: $ipa"
 
 if ! plumesign account list 2>/dev/null | grep -q '@'; then
-  echo "No Apple ID saved yet: logging in (use the separate signing Apple ID)."
-  plumesign account login
+  echo "No Apple ID saved yet: logging in. The password (and a 2FA code) is asked next."
+  read -r -p "Apple ID email: " apple_id
+  plumesign account login -u "$apple_id"
 fi
 
 plumesign sign --package "$ipa" --apple-id --register-and-install
