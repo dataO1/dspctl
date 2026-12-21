@@ -1,0 +1,88 @@
+name: release
+# Push a tag like v0.2.0 to publish:
+#   - dspctl-<version>.ipa      unsigned iOS app (signed on the phone by SideStore)
+#   - altsource.json            SideStore/AltStore source pointing at that IPA
+# SideStore source URL (stable, always the newest release):
+#   https://github.com/dataO1/dspctl/releases/latest/download/altsource.json
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)publish, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Version
+        id: v
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: cargo build --release -p dspctl-app --target aarch64-apple-ios
+      - name: Bundle
+        run: |
+          packaging/ios/bundle.sh target/aarch64-apple-ios/release/dspctl-app dist
+          cd dist
+          plutil -replace CFBundleShortVersionString -string "${{ steps.v.outputs.version }}" Payload/dspctl.app/Info.plist
+          plutil -replace CFBundleVersion -string "${{ github.run_number }}" Payload/dspctl.app/Info.plist
+          rm dspctl-unsigned.ipa
+          zip -qr "dspctl-${{ steps.v.outputs.version }}.ipa" Payload
+      - name: Source
+        run: |
+          ipa="dist/dspctl-${{ steps.v.outputs.version }}.ipa"
+          size=$(stat -f%z "$ipa")
+          sha=$(shasum -a 256 "$ipa" | cut -d' ' -f1)
+          url="https://github.com/${{ github.repository }}/releases/download/${{ steps.v.outputs.tag }}/dspctl-${{ steps.v.outputs.version }}.ipa"
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          raw="https://raw.githubusercontent.com/${{ github.repository }}/main"
+          jq -n --arg v "${{ steps.v.outputs.version }}" --arg b "${{ github.run_number }}" \
+                --arg url "$url" --arg date "$date" --arg sha "$sha" --argjson size "$size" \
+                --arg raw "$raw" '{
+            name: "dspctl",
+            identifier: "io.github.dataO1.dspctl.source",
+            subtitle: "FOSS control for ALLDSP amplifiers",
+            website: "https://github.com/dataO1/dspctl",
+            apps: [{
+              name: "dspctl",
+              bundleIdentifier: "io.github.dataO1.dspctl",
+              developerName: "dataO1",
+              subtitle: "Control ALLDSP / Sinbosen amplifiers",
+              localizedDescription: "Free and open-source remote control for amplifiers on the ALLDSP DSP platform (Sinbosen D4-3500): gains, EQ, crossovers, delays, limiters, compressors, routing and presets.",
+              iconURL: ($raw + "/docs/screenshots/devices.png"),
+              tintColor: "3B82F6",
+              screenshots: [($raw + "/docs/screenshots/overview.png"), ($raw + "/docs/screenshots/channel-editor.png")],
+              version: $v, versionDate: $date, downloadURL: $url, size: $size,
+              versions: [{version: $v, buildVersion: $b, date: $date, downloadURL: $url,
+                          size: $size, sha256: $sha, minOSVersion: "15.0"}],
+              appPermissions: {entitlements: [], privacy: {NSLocalNetworkUsageDescription: "dspctl connects to your amplifier on the local network."}}
+            }],
+            news: []
+          }' > dist/altsource.json
+          cat dist/altsource.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.v.outputs.tag }}"
+          files="dist/dspctl-${{ steps.v.outputs.version }}.ipa dist/altsource.json"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" $files --clobber
+          else
+            gh release create "$tag" $files --title "dspctl $tag" \
+              --notes "iOS: add the SideStore source https://github.com/${{ github.repository }}/releases/latest/download/altsource.json (see packaging/ios/README.md)."
+          fi

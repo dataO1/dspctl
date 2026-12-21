@@ -27,6 +27,23 @@ Tools (all free and open source):
   SideStore then re-signs the installed apps on the phone itself before the 7 days
   run out, so the USB cable is only needed once.
 
+## SideStore setup (one USB session, then updates on the phone)
+
+1. On the iPhone: install **LocalDevVPN** from the App Store (SideStore needs it on
+   whenever it installs, updates or refreshes apps).
+2. On Linux: run `iloader`, sign in with the Apple ID used for signing (a separate
+   one is recommended), and choose "Install SideStore". iloader also places the
+   pairing file SideStore needs.
+3. On the iPhone: trust the developer profile (Settings → General → VPN & Device
+   Management), open SideStore, sign in with the same Apple ID.
+4. Add the dspctl source in SideStore (Sources → +):
+   `https://github.com/dataO1/dspctl/releases/latest/download/altsource.json`
+   and install dspctl from it. New releases (tags `v*`, workflow `release.yml`)
+   show up there as updates.
+
+With LocalDevVPN on, SideStore refreshes the 7-day signatures in the background;
+tap the days counter in "My Apps" to refresh by hand.
+
 ## What works differently on iOS
 
 - iOS asks for local-network permission on first start; allow it, or discovery
