@@ -11,8 +11,8 @@ model = "1_10_51"   # Sinbosen D4-3500 (ALLDSP SBD44 + D4)
 
 # ---- inputs -------------------------------------------------------------
 # In 1 = mixer on analog jacks 1+2, summed to mono by the unit, -10 dB.
-# In 3 = Mesh via the Fosi headphone amp on jacks 3+4, summed, -14 dB
-#        (set by ear 2026-12-21: 0 dB was far too loud).
+# In 3 = Mesh via the Fosi DS2 (fixed full output) on jacks 3+4, summed, -18 dB
+#        (by ear 2026-12-21: 0 dB far too loud, -14 still loud).
 # In 2 and In 4 are unused (their jacks are summed into In 1 / In 3) and muted.
 # Links off: the unit's empty preset links In 1+2 and In 3+4, and a link
 # copies every write (mute, gain) onto the partner.
@@ -40,7 +40,7 @@ mute = true
 [in3]
 input_select = "Analog 3+4"
 link = false
-gain = -14.0
+gain = -18.0
 mute = false
 [in3.peq.1]
 type = "Low shelf"
