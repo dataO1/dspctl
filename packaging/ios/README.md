@@ -14,20 +14,22 @@ separate Apple ID just for signing is a good idea.
 From Linux, over USB (usbmuxd running, phone unlocked and trusting the computer):
 
 ```sh
-gh run download -R dataO1/dspctl -n dspctl-ios-unsigned   # latest CI artifact
-plumesign --help                                          # Impactor's CLI: sign + install with your Apple ID
+packaging/ios/install.sh            # downloads the newest IPA, signs with your Apple ID, installs
 ```
+
+The first run asks for the Apple ID (stored by `plumesign` afterwards). Run the
+same command again to renew the signature before it runs out, e.g. the day
+before you need the app; settings in the app are kept. After 7 days without a
+renewal iOS refuses to open the app until it is re-signed.
 
 Tools (all free and open source):
 
 - [Impactor](https://github.com/khcrysalis/impactor) and its CLI `plumesign`:
   sign an IPA with a free Apple ID and install it over USB.
 - [iloader](https://github.com/nab138/iloader): installs
-  [SideStore](https://github.com/SideStore/SideStore) and its pairing file.
-  SideStore then re-signs the installed apps on the phone itself before the 7 days
-  run out, so the USB cable is only needed once.
+  [SideStore](https://github.com/SideStore/SideStore), optional (below).
 
-## SideStore setup (one USB session, then updates on the phone)
+## Optional: SideStore (renews on the phone, needs an on-device VPN app)
 
 1. On the iPhone: install **LocalDevVPN** from the App Store (SideStore needs it on
    whenever it installs, updates or refreshes apps).
