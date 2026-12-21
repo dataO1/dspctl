@@ -66,6 +66,8 @@ export struct Strip {
     link: PV,
     has-source: bool,
     has-link: bool,
+    // Non-empty: this input is unused because its partner sums both jacks.
+    note: string,
 }
 
 export struct MeterV {

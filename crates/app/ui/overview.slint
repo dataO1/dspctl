@@ -106,6 +106,7 @@ component VStrip inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: root.s.mute.value > 0.5 ? Theme.danger.with-alpha(0.8) : Theme.border;
+    opacity: root.s.note != "" ? 0.45 : 1.0;
     VerticalLayout {
         padding: 6px;
         spacing: 5px;
@@ -114,6 +115,13 @@ component VStrip inherits Rectangle {
             color: Theme.dim;
             font-size: Theme.small;
             font-weight: 700;
+            horizontal-alignment: center;
+        }
+        if root.s.note != "": Text {
+            text: root.s.note;
+            color: Theme.dim;
+            font-size: 10px;
+            wrap: word-wrap;
             horizontal-alignment: center;
         }
         TextField {
@@ -344,58 +352,14 @@ component RoutingCard inherits Card {
         font-size: Theme.small;
         wrap: word-wrap;
     }
-    if !Theme.compact: HorizontalLayout {
-        spacing: 6px;
+    HorizontalLayout {
         alignment: start;
         Btn {
-            text: "Stereo (1→odd, 2→even)";
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.mixer-preset(1);
-            }
-        }
-        Btn {
-            text: "1:1";
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.mixer-preset(2);
-            }
-        }
-        Btn {
-            text: "Clear";
+            text: "Clear routing";
             danger: true;
             enabled: Ui.connected && !Ui.read-only;
             clicked => {
                 Api.mixer-preset(3);
-            }
-        }
-    }
-    if Theme.compact: GridLayout {
-        spacing: 6px;
-        Row {
-            Btn {
-                text: "Stereo";
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.mixer-preset(1);
-                }
-            }
-        }
-        Row {
-            Btn {
-                text: "1:1";
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.mixer-preset(2);
-                }
-            }
-            Btn {
-                text: "Clear";
-                danger: true;
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.mixer-preset(3);
-                }
             }
         }
     }

@@ -871,6 +871,16 @@ impl App {
         };
         let mut link = self.pv(Self::link_key(ch), Some("Link"));
         link.label = ss(&pair);
+        // An input that selects a summed jack pair ("Analog 1+2") uses both
+        // jacks; its partner input is then unused and the pair link means
+        // nothing.
+        let summed = |c: u8| self.summed_source(c);
+        let note = if !out && ch % 2 == 1 && summed(ch - 1) {
+            format!("Unused: In {} sums both jacks", ch)
+        } else {
+            String::new()
+        };
+        let has_link = ch.is_multiple_of(2) && (out || !summed(ch));
         Strip {
             ch: i32::from(ch),
             title: ss(ch_label(ch).to_uppercase()),
@@ -885,7 +895,20 @@ impl App {
             invert: self.pv(Self::ck(&model::INVERT, ch, 0), Some("Polarity")),
             link,
             has_source: !out,
-            has_link: ch.is_multiple_of(2),
+            has_link,
+            note: ss(&note),
+        }
+    }
+
+    /// Name of the input's selected source contains "+" (a summed jack pair).
+    fn summed_source(&self, ch: u8) -> bool {
+        let k = Self::ck(&model::INPUT_SELECT, ch, 0);
+        let Some(Value::Int(v)) = self.values.get(&k) else {
+            return false;
+        };
+        match model::INPUT_SELECT.kind {
+            Kind::Enum(opts) => opts.iter().any(|(c, n)| c == v && n.contains('+')),
+            _ => false,
         }
     }
 

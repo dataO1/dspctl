@@ -10,10 +10,12 @@ name = "DnB GoTo"
 model = "1_10_51"   # Sinbosen D4-3500 (ALLDSP SBD44 + D4)
 
 # ---- inputs -------------------------------------------------------------
-# In 1 = mixer on analog inputs 1+2 (summed to mono by the unit), -10 dB.
-# In 2 = Mesh via the Fosi headphone amp on analog inputs 3+4 (summed), 0 dB:
-#        the Fosi is quieter than a mixer's line out.
-# Unlinked so the two gains can differ (the unit's empty preset links In 1+2).
+# In 1 = mixer on analog jacks 1+2, summed to mono by the unit, -10 dB.
+# In 3 = Mesh via the Fosi headphone amp on jacks 3+4, summed, -14 dB
+#        (set by ear 2026-12-21: 0 dB was far too loud).
+# In 2 and In 4 are unused (their jacks are summed into In 1 / In 3) and muted.
+# Links off: the unit's empty preset links In 1+2 and In 3+4, and a link
+# copies every write (mute, gain) onto the partner.
 [in1]
 input_select = "Analog 1+2"
 link = false
@@ -33,47 +35,49 @@ q = 5.4
 on = true
 
 [in2]
+mute = true
+
+[in3]
 input_select = "Analog 3+4"
-gain = 0.0
+link = false
+gain = -14.0
 mute = false
-[in2.peq.1]
+[in3.peq.1]
 type = "Low shelf"
 freq = 149
 gain = 9.6
 q = 6.8
 on = true
-[in2.peq.2]
+[in3.peq.2]
 type = "High shelf"
 freq = 17000
 gain = -12.0
 q = 5.4
 on = true
 
-[in3]
-mute = true
 [in4]
 mute = true
 
-# ---- routing: In 1 (mixer) and In 2 (Mesh) to every output at -6 dB ---------
+# ---- routing: In 1 (mixer) and In 3 (Mesh) to every output at -6 dB ---------
 [out1.mixer]
 in1 = -6.0
-in2 = -6.0
-in3 = -48.0
+in2 = -48.0
+in3 = -6.0
 in4 = -48.0
 [out2.mixer]
 in1 = -6.0
-in2 = -6.0
-in3 = -48.0
+in2 = -48.0
+in3 = -6.0
 in4 = -48.0
 [out3.mixer]
 in1 = -6.0
-in2 = -6.0
-in3 = -48.0
+in2 = -48.0
+in3 = -6.0
 in4 = -48.0
 [out4.mixer]
 in1 = -6.0
-in2 = -6.0
-in3 = -48.0
+in2 = -48.0
+in3 = -6.0
 in4 = -48.0
 
 # ---- Out 1: Sub -------------------------------------------------------------
