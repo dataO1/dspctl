@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use dspctl_proto::frame::{MAX_REQUEST_LEN, opcode};
+use dspctl_proto::frame::opcode;
 use dspctl_proto::key::{Format, MemberId, OUTPUT_BASE, StructId, access, command, user};
 use dspctl_proto::model::{self, Kind, Model, status};
 use dspctl_proto::value::{self, Value};
@@ -50,6 +50,15 @@ pub const WRITE_RETRIES: u32 = 3;
 pub const GET_RETRIES: u32 = 5;
 /// Resends of the identical frame after DDN/DDM/DDC NACKs before reconnecting.
 const NACK_RESENDS: u32 = 5;
+/// Largest request the SBD44 accepts in one piece. Measured on a real unit
+/// (fw 3.9.3): a 772-byte request is refused with DDN code 2 (only 741 bytes
+/// taken), so stay well below.
+pub const MAX_REQUEST_BYTES: usize = 512;
+/// The unit answers only ~780 bytes of RSPs per reply; a PEQ GET returns all
+/// five band members. More GETs per request are silently dropped.
+pub const MAX_GETS_PER_REQUEST: usize = 16;
+/// Time the unit needs to release a closed control connection.
+const RECONNECT_SETTLE: Duration = Duration::from_secs(1);
 const NACK_DELAY: Duration = Duration::from_millis(50);
 /// Vendor refresh of HW status flags, mutes and current user while idle.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -128,6 +137,11 @@ fn is_private(k: &Key) -> bool {
 
 /// GET substitutions of the vendor (docs/protocol.md 3.3).
 fn wire_get_key(k: Key) -> Key {
+    // A GET of any PEQ member returns the whole band (type, freq, Q, gain,
+    // on), measured on a real unit; one GET per band is enough.
+    if k.struct_id == StructId::PEQ {
+        return key(StructId::PEQ, MemberId::FREQ, k.channel, k.index);
+    }
     if k.struct_id != StructId::GLOBAL {
         return k;
     }
@@ -721,7 +735,8 @@ enum Exit {
 
 enum Parsed {
     Reply(Reply),
-    Nack,
+    /// DDN/DDM/DDC; DDN carries an error code at byte 5.
+    Nack(Option<u8>),
     Bad,
 }
 
@@ -746,9 +761,10 @@ fn parse(buf: &mut Vec<u8>) -> Option<Parsed> {
         buf.drain(..pos);
     }
     if buf[2] != b'W' {
-        tracing::debug!("NACK frame {:?}", String::from_utf8_lossy(&buf[..3]));
+        let code = (buf[2] == b'N' && buf.len() >= 10).then(|| buf[5]);
+        tracing::debug!("NACK frame {:?} code {code:?}", String::from_utf8_lossy(&buf[..3]));
         buf.clear();
-        return Some(Parsed::Nack);
+        return Some(Parsed::Nack(code));
     }
     let n = Reply::frame_len(buf)?;
     if buf.len() < n {
@@ -781,6 +797,10 @@ struct Session {
     my_id: u8,
     hw_id: u8,
     rxbuf: Vec<u8>,
+    /// Current request size limit (shrinks after a size NACK).
+    max_request: usize,
+    /// Set when the last exchange ended in a size NACK.
+    size_nack: bool,
 }
 
 impl Session {
@@ -806,6 +826,8 @@ impl Session {
             my_id: 1,
             hw_id: 0,
             rxbuf: Vec::new(),
+            max_request: MAX_REQUEST_BYTES,
+            size_nack: false,
         }
     }
 
@@ -843,6 +865,7 @@ impl Session {
                             tracing::warn!("{addr}: connection lost, reconnecting");
                             let _ = s.shutdown().await;
                             self.requeue_in_flight();
+                            sleep(RECONNECT_SETTLE).await;
                         }
                     }
                 }
@@ -967,6 +990,9 @@ impl Session {
                     last_exchange = Instant::now();
                     self.process_reply(reply);
                 }
+                None if std::mem::take(&mut self.size_nack) => {
+                    self.requeue_in_flight();
+                }
                 None => return Exit::Lost,
             }
         }
@@ -990,7 +1016,15 @@ impl Session {
                     Parsed::Reply(r) => {
                         tracing::debug!("stale reply {} (expecting {})", r.pc_id, self.my_id)
                     }
-                    Parsed::Nack => {
+                    Parsed::Nack(Some(2 | 5)) => {
+                        // The unit could not take the request in one piece:
+                        // resending the same bytes cannot help. Shrink.
+                        self.max_request = (bytes.len() / 2).max(64);
+                        tracing::warn!("unit refused a {}-byte request; limiting to {}", bytes.len(), self.max_request);
+                        self.size_nack = true;
+                        return None;
+                    }
+                    Parsed::Nack(_) => {
                         nacks += 1;
                         if nacks > NACK_RESENDS {
                             return None;
@@ -1140,7 +1174,7 @@ impl Session {
                     break;
                 }
                 let item = Item::Set(w.key, w.bytes.clone());
-                if !b.fits(&item, MAX_REQUEST_LEN) {
+                if !b.fits(&item, self.max_request) {
                     break;
                 }
                 b.push(item);
@@ -1149,6 +1183,7 @@ impl Session {
         }
         if !once {
             let mut wire = HashSet::new();
+            let mut gets = 0usize;
             for k in &self.get_order {
                 let Some(g) = self.gets.get_mut(k) else {
                     continue;
@@ -1159,10 +1194,11 @@ impl Session {
                     continue;
                 }
                 let item = Item::Get(wk);
-                if !b.fits(&item, MAX_REQUEST_LEN) {
+                if gets >= MAX_GETS_PER_REQUEST || !b.fits(&item, self.max_request) {
                     break;
                 }
                 b.push(item);
+                gets += 1;
                 wire.insert(wk);
                 g.in_flight = true;
             }
@@ -1428,7 +1464,7 @@ mod tests {
         assert!(matches!(parse(&mut buf), Some(Parsed::Reply(x)) if x == r));
         assert!(buf.is_empty());
         let mut buf = b"DDN\x00\x00\x07\x00\x00\x00\x00".to_vec();
-        assert!(matches!(parse(&mut buf), Some(Parsed::Nack)));
+        assert!(matches!(parse(&mut buf), Some(Parsed::Nack(_))));
     }
 
     #[test]

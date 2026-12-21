@@ -97,7 +97,7 @@ impl Default for ConnectOptions {
         Self {
             meter_interval: Duration::from_millis(60),
             idle_interval: Duration::from_millis(250),
-            resend_after: Duration::from_millis(300),
+            resend_after: Duration::from_millis(1000),
             max_resends: 3,
             read_only: false,
         }
