@@ -300,6 +300,11 @@ pub fn display(def: &ParamDef, key: &Key, raw: i64) -> String {
         if p(&model::LIM_THRESHOLD_IN) && raw >= 2400 {
             return "off (+24 dB)".into();
         }
+        // The unit's fastest limiter attack is stored as 4; ALLControl shows
+        // anything below 5 as "0" (child_unit.py). 5 is a real 5 ms attack.
+        if p(&model::LIM_ATTACK) && raw < 5 {
+            return "0 ms".into();
+        }
         if p(&model::STANDBY_DELAY) && raw == 0 {
             return "never".into();
         }

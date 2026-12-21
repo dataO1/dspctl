@@ -348,13 +348,6 @@ component RoutingCard inherits Card {
         spacing: 6px;
         alignment: start;
         Btn {
-            text: "Mono sum (L+R → all)";
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.mixer-preset(0);
-            }
-        }
-        Btn {
             text: "Stereo (1→odd, 2→even)";
             enabled: Ui.connected && !Ui.read-only;
             clicked => {
@@ -380,13 +373,6 @@ component RoutingCard inherits Card {
     if Theme.compact: GridLayout {
         spacing: 6px;
         Row {
-            Btn {
-                text: "Mono sum";
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.mixer-preset(0);
-                }
-            }
             Btn {
                 text: "Stereo";
                 enabled: Ui.connected && !Ui.read-only;
