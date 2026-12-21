@@ -95,6 +95,26 @@ ratio = 10.0
 attack = 3500
 release = 7000
 
+# out1 PEQ bands 2-10 off (a partial file would keep whatever the amp had)
+[out1.peq.2]
+on = false
+[out1.peq.3]
+on = false
+[out1.peq.4]
+on = false
+[out1.peq.5]
+on = false
+[out1.peq.6]
+on = false
+[out1.peq.7]
+on = false
+[out1.peq.8]
+on = false
+[out1.peq.9]
+on = false
+[out1.peq.10]
+on = false
+
 # ---- Out 2: Kick ------------------------------------------------------------
 [out2]
 gain = -2.5
@@ -129,6 +149,24 @@ threshold = -2.8
 ratio = 10.0
 attack = 1100
 release = 2200
+
+# out2 PEQ bands 3-10 off (a partial file would keep whatever the amp had)
+[out2.peq.3]
+on = false
+[out2.peq.4]
+on = false
+[out2.peq.5]
+on = false
+[out2.peq.6]
+on = false
+[out2.peq.7]
+on = false
+[out2.peq.8]
+on = false
+[out2.peq.9]
+on = false
+[out2.peq.10]
+on = false
 
 # ---- Out 3: Tops LF ---------------------------------------------------------
 [out3]
@@ -165,6 +203,24 @@ ratio = 10.0
 attack = 600
 release = 1200
 
+# out3 PEQ bands 3-10 off (a partial file would keep whatever the amp had)
+[out3.peq.3]
+on = false
+[out3.peq.4]
+on = false
+[out3.peq.5]
+on = false
+[out3.peq.6]
+on = false
+[out3.peq.7]
+on = false
+[out3.peq.8]
+on = false
+[out3.peq.9]
+on = false
+[out3.peq.10]
+on = false
+
 # ---- Out 4: Tops HF ---------------------------------------------------------
 [out4]
 gain = 4.9
@@ -194,6 +250,21 @@ freq = 3000
 gain = -1.5
 q = 3.0             # UNKNOWN: slope was matched by eye in ALLControl; target -0.25 dB at 2 kHz, -0.75 at 3k, -1.15 at 4k, -1.4 at 6k
 on = true
+# out4 PEQ bands 4-10 off (the amp had 3.98k/7k/13.4k bands left from an old preset)
+[out4.peq.4]
+on = false
+[out4.peq.5]
+on = false
+[out4.peq.6]
+on = false
+[out4.peq.7]
+on = false
+[out4.peq.8]
+on = false
+[out4.peq.9]
+on = false
+[out4.peq.10]
+on = false
 [out4.limiter]
 threshold = -2.0
 release = 50
