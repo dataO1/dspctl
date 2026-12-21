@@ -60,6 +60,17 @@ struct Args {
     /// Put meters into replies to pure-GET requests too.
     #[arg(long)]
     meters_in_get_replies: bool,
+    /// Serve several controllers at once (the real unit serves one).
+    #[arg(long)]
+    multi_controller: bool,
+    /// Milliseconds after a session ends before the next connection is
+    /// accepted (real unit: about 1000).
+    #[arg(long, default_value_t = 1000)]
+    cooldown_ms: u64,
+    /// Milliseconds the first reply on a connection is delayed (real unit:
+    /// about 200).
+    #[arg(long, default_value_t = 200)]
+    first_reply_ms: u64,
     /// -v: trace every request and reply; -vv: also hex frames.
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -96,6 +107,9 @@ async fn main() -> anyhow::Result<()> {
         },
         signal_db: a.signal_db,
         meters_in_get_replies: a.meters_in_get_replies,
+        single_controller: !a.multi_controller,
+        reconnect_cooldown: Duration::from_millis(a.cooldown_ms),
+        first_reply_delay: Duration::from_millis(a.first_reply_ms),
         ..d
     };
     let sim = dspctl_sim::spawn(cfg).await?;

@@ -231,7 +231,9 @@ async fn g3_refresh_reply_matches_capture() {
     .await
     .unwrap();
     let r = Reply::decode(&read_reply_bytes(&mut s).await).unwrap();
-    let mut want = vec![vec![0x0d, 0x23, 0, 0, 0, 0, 0x70, 0x01]];
+    // The capture shows 0x7001; the real unit reads 0x7501 after power-on
+    // (protocol.md 11.9), which is what the simulator now reports.
+    let mut want = vec![vec![0x0d, 0x23, 0, 0, 0, 0, 0x75, 0x01]];
     for ch in 0..4 {
         want.push(vec![7, 14, ch, 0, 0]);
     }
@@ -288,9 +290,11 @@ async fn preset_store_and_recall() {
     let (h, mut s) = sim(SimConfig::local()).await;
     let gain = k(0, 0, 1, 0);
     let slot7 = k(9, 16, 7, 0);
+    // Empty slots read as a first byte 0 under the preset-count index.
+    let slot7_rsp = k(9, 16, 7, 100);
     assert_eq!(
-        rsp_of(&req(&mut s, vec![get(slot7)], 1).await, slot7),
-        name16("Empty")
+        rsp_of(&req(&mut s, vec![get(slot7)], 1).await, slot7_rsp)[0],
+        0
     );
     req(&mut s, vec![set(gain, s16(-600))], 2).await;
     assert_eq!(
@@ -314,7 +318,7 @@ async fn preset_store_and_recall() {
     .await;
     assert_eq!(rsp_of(&r, k(11, 26, 0, 2)), vec![1]);
     assert_eq!(
-        rsp_of(&req(&mut s, vec![get(slot7)], 5).await, slot7),
+        rsp_of(&req(&mut s, vec![get(slot7)], 5).await, slot7_rsp),
         name16("Club Night")
     );
     // Change state, then recall slot 7.
@@ -409,7 +413,7 @@ async fn forbidden_command_is_violation_without_effect() {
         4,
     )
     .await;
-    assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7001)));
+    assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7501)));
     assert_eq!(h.violations().len(), 4, "{:?}", h.violations());
     h.shutdown().await;
 }
@@ -618,36 +622,449 @@ async fn ddresetconnectio_closes() {
     h.shutdown().await;
 }
 
-#[tokio::test]
-async fn replies_fit_the_vendor_receive_buffer() {
-    use dspctl_proto::frame::{Item, RequestBuilder};
-    use dspctl_proto::key::{Key, MemberId, StructId};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let sim = dspctl_sim::spawn(dspctl_sim::SimConfig::local())
-        .await
-        .unwrap();
-    let mut s = tokio::net::TcpStream::connect(sim.local_addr())
-        .await
-        .unwrap();
-    // 100 GETs of 16-byte names: far more than 1280 bytes of answers.
-    let mut b = RequestBuilder::new();
-    for n in 1..=100u8 {
-        b.push(Item::Get(Key::new(
-            StructId::PRESET_GLOBAL,
-            MemberId::SHORT_NAME,
-            n,
-            0,
-        )));
+// ---- realistic unit behaviour (protocol.md 11) -------------------------
+
+use dspctl_proto::model::{Kind, SBD44_D4};
+use dspctl_proto::setup::{self, EngValue, Setup};
+
+const EMPTY_TOML: &str = include_str!("../data/empty-1_10_51.toml");
+
+fn band_gets(n: usize) -> Vec<Item> {
+    let mut v = Vec::new();
+    for ch in 0..4u8 {
+        for b in 0..15u8 {
+            if v.len() < n {
+                v.push(get(k(5, 1, ch, b)));
+            }
+        }
     }
-    s.write_all(&b.build(0, 1)).await.unwrap();
-    let mut hdr = [0u8; 10];
-    s.read_exact(&mut hdr).await.unwrap();
-    let len = dspctl_proto::Reply::frame_len(&hdr).unwrap();
-    assert!(len <= 1280, "reply of {len} bytes");
-    let mut rest = vec![0u8; len - 10];
-    s.read_exact(&mut rest).await.unwrap();
-    let mut frame = hdr.to_vec();
-    frame.extend(rest);
-    let r = dspctl_proto::Reply::decode(&frame).unwrap();
-    assert!(r.fragments.len() > 30);
+    assert_eq!(v.len(), n, "enough bands");
+    v
+}
+
+fn rsp_bytes(r: &Reply) -> usize {
+    r.fragments
+        .iter()
+        .filter(|f| f.opcode == opcode::RSP)
+        .map(|f| 2 + f.data.len())
+        .sum()
+}
+
+async fn expect_closed(s: &mut TcpStream) {
+    let mut b = [0u8; 1];
+    let n = timeout(T, s.read(&mut b))
+        .await
+        .expect("no close")
+        .unwrap_or(0);
+    assert_eq!(n, 0, "connection should be closed without data");
+}
+
+#[tokio::test]
+async fn power_on_state_is_the_real_empty_preset() {
+    let h = dspctl_sim::spawn(SimConfig::local()).await.unwrap();
+    let want = Setup::from_toml(EMPTY_TOML).unwrap();
+    let mut checked = 0;
+    for (path, p) in setup::paths(&SBD44_D4) {
+        let Some(ev) = want.values.get(&path) else {
+            continue;
+        };
+        let got = h
+            .value(p.key)
+            .unwrap_or_else(|| panic!("{path} unreadable"));
+        assert_eq!(setup::to_eng(&p, &got).as_ref(), Some(ev), "{path}");
+        checked += 1;
+    }
+    assert!(checked > 800, "{checked}");
+    // The file covers every channel parameter: nothing keeps a model default.
+    for (path, p) in setup::paths(&SBD44_D4) {
+        if !path.starts_with("unit.") && !matches!(p.def.kind, Kind::ReadOnly | Kind::Command) {
+            assert!(want.values.contains_key(&path), "{path} missing in file");
+        }
+    }
+    // A few values spelled out.
+    assert_eq!(h.value(k(6, 4, 128, 0)), Some(Value::Int(1310)));
+    assert_eq!(h.value(k(14, 16, 2, 0)), Some(Value::Str("In 3".into())));
+    for ch in [0u8, 2, 128, 130] {
+        assert_eq!(h.value(k(10, 25, ch, 2)), Some(Value::Int(1)), "link {ch}");
+    }
+    // Out 3 is fed by In 1 (not the diagonal), as read from the unit.
+    assert_eq!(h.value(k(1, 0, 130, 0)), Some(Value::Int(0)));
+    assert_eq!(h.value(k(1, 0, 130, 2)), Some(Value::Int(-4800)));
+    assert_eq!(h.value(k(13, 53, 0, 0)), Some(Value::Int(51023)));
+    assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7501)));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_empty_preset_resets_live_state_only() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let gain = k(0, 0, 2, 0);
+    req(&mut s, vec![set(gain, s16(-300))], 1).await;
+    req(&mut s, vec![set(k(9, 18, 0, 0), 7u32.to_be_bytes())], 2).await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::SAVE_PRESET), [1])],
+        3,
+    )
+    .await;
+    req(
+        &mut s,
+        vec![set(gain, s16(500)), set(k(10, 25, 2, 2), [0])],
+        4,
+    )
+    .await;
+    assert_eq!(h.value(gain), Some(Value::Int(500)));
+    let r = req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_EMPTY_PRESET), [1])],
+        5,
+    )
+    .await;
+    assert_eq!(rsp_of(&r, k(11, 26, 0, 26)), vec![1]);
+    assert_eq!(h.value(gain), Some(Value::Int(0)));
+    assert_eq!(h.value(k(10, 25, 2, 2)), Some(Value::Int(1)));
+    assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7501)));
+    // The stored preset is untouched.
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])],
+        6,
+    )
+    .await;
+    assert_eq!(h.value(gain), Some(Value::Int(-300)));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_flag_preset_changed_follows_edits_and_recall() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let st = k(13, 35, 0, 0);
+    assert_eq!(h.value(st), Some(Value::Int(0x7501)));
+    req(&mut s, vec![set(k(0, 0, 0, 0), s16(100))], 1).await;
+    assert_eq!(h.value(st), Some(Value::Int(0x7701)));
+    req(&mut s, vec![set(k(9, 18, 0, 0), 1u32.to_be_bytes())], 2).await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])],
+        3,
+    )
+    .await;
+    assert_eq!(h.value(st), Some(Value::Int(0x7501)));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn linked_pair_copies_writes_to_partner() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    // Inputs 1+2 are linked at power-on.
+    let r = req(&mut s, vec![set(k(0, 0, 0, 0), s16(-600))], 1).await;
+    assert_eq!(h.value(k(0, 0, 1, 0)), Some(Value::Int(-600)));
+    // Only the written key is echoed.
+    let echoed: Vec<Key> = rsps(&r).into_iter().map(|(kk, _)| kk).collect();
+    assert_eq!(echoed, vec![k(0, 0, 0, 0)]);
+    // Writing the partner copies back; HPF and PEQ are mirrored too.
+    req(&mut s, vec![set(k(4, 1, 1, 0), 100u16.to_be_bytes())], 2).await;
+    assert_eq!(h.value(k(4, 1, 0, 0)), h.value(k(4, 1, 1, 0)));
+    req(&mut s, vec![set(k(5, 0, 129, 3), s16(-250))], 3).await;
+    assert_eq!(h.value(k(5, 0, 128, 3)), Some(Value::Int(-250)));
+    // Mute, mixer, names, input source and alignment delay are not mirrored.
+    req(&mut s, vec![set(k(7, 14, 0, 0), [1])], 4).await;
+    assert_eq!(h.value(k(7, 14, 1, 0)), Some(Value::Int(0)));
+    req(&mut s, vec![set(k(1, 0, 128, 2), s16(-100))], 5).await;
+    assert_eq!(h.value(k(1, 0, 129, 2)), Some(Value::Int(-4800)));
+    let src1 = h.value(k(13, 44, 1, 0));
+    req(&mut s, vec![set(k(13, 44, 0, 0), 0x12u32.to_be_bytes())], 6).await;
+    assert_eq!(h.value(k(13, 44, 1, 0)), src1);
+    req(&mut s, vec![set(k(9, 8, 128, 0), 1000u32.to_be_bytes())], 7).await;
+    assert_ne!(h.value(k(9, 8, 129, 0)), h.value(k(9, 8, 128, 0)));
+    // Pairs do not leak into each other, and unlinking stops the copy.
+    assert_eq!(h.value(k(0, 0, 2, 0)), Some(Value::Int(0)));
+    req(&mut s, vec![set(k(10, 25, 0, 2), [0])], 8).await;
+    req(&mut s, vec![set(k(0, 0, 0, 0), s16(-100))], 9).await;
+    assert_eq!(h.value(k(0, 0, 1, 0)), Some(Value::Int(-600)));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn output_compressor_block_zero_follows_the_limiter() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let ratio = k(12, 27, 128, 0);
+    let hold = k(12, 7, 128, 0);
+    let rel = k(12, 6, 128, 0);
+    let lim_rel = k(6, 6, 128, 0);
+    req(&mut s, vec![set(k(10, 25, 128, 2), [0])], 1).await;
+    req(
+        &mut s,
+        vec![
+            set(ratio, s16(100)),
+            set(hold, s16(50)),
+            set(rel, s16(10)),
+            set(lim_rel, s16(123)),
+        ],
+        2,
+    )
+    .await;
+    assert_eq!(h.value(ratio), Some(Value::Int(100)));
+    // Store with the odd comp values, then recall: rewritten from the limiter.
+    req(&mut s, vec![set(k(9, 18, 0, 0), 9u32.to_be_bytes())], 3).await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::SAVE_PRESET), [1])],
+        4,
+    )
+    .await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])],
+        5,
+    )
+    .await;
+    assert_eq!(h.value(ratio), Some(Value::Int(255)));
+    assert_eq!(h.value(hold), Some(Value::Int(0)));
+    assert_eq!(h.value(rel), Some(Value::Int(123)));
+    // Load-empty derives them too.
+    req(&mut s, vec![set(ratio, s16(100))], 6).await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_EMPTY_PRESET), [1])],
+        7,
+    )
+    .await;
+    assert_eq!(h.value(ratio), Some(Value::Int(255)));
+    assert_eq!(h.value(rel), Some(Value::Int(50)));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn alignment_delay_is_part_of_a_preset() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let align = k(9, 8, 130, 0);
+    req(&mut s, vec![set(align, 200_000u32.to_be_bytes())], 1).await;
+    let stored = h.value(align).unwrap();
+    req(&mut s, vec![set(k(9, 18, 0, 0), 8u32.to_be_bytes())], 2).await;
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::SAVE_PRESET), [1])],
+        3,
+    )
+    .await;
+    req(&mut s, vec![set(align, 0u32.to_be_bytes())], 4).await;
+    assert_ne!(h.value(align), Some(stored.clone()));
+    req(
+        &mut s,
+        vec![set(k(11, 26, 0, command::LOAD_PRESET), [1])],
+        5,
+    )
+    .await;
+    assert_eq!(h.value(align), Some(stored));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn oversized_request_is_refused_and_not_processed() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let mut b = RequestBuilder::new();
+    for i in 0..110u8 {
+        b.push(set(k(0, 0, i % 4, 0), s16(-1)));
+    }
+    let f = b.build(0, 1);
+    assert!(f.len() > 741, "{}", f.len());
+    s.write_all(&f).await.unwrap();
+    let mut d = [0u8; 10];
+    timeout(T, s.read_exact(&mut d)).await.unwrap().unwrap();
+    assert_eq!((&d[..3], d[5]), (&b"DDN"[..], 2));
+    assert_eq!(u16::from_be_bytes([d[6], d[7]]), 736);
+    assert_eq!(usize::from(u16::from_be_bytes([d[8], d[9]])), f.len() - 5);
+    assert_eq!(h.requests_seen(), 0);
+    assert_eq!(h.value(k(0, 0, 0, 0)), Some(Value::Int(0)));
+    // The stream stays aligned: the next request is answered.
+    let r = req(&mut s, vec![get(k(0, 0, 0, 0))], 2).await;
+    assert_eq!(rsp_of(&r, k(0, 0, 0, 0)), s16(0));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn request_at_the_limit_is_processed() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    let build = |items: &[Item]| {
+        let mut b = RequestBuilder::new();
+        for it in items {
+            b.push(it.clone());
+        }
+        b.build(0, 1)
+    };
+    let mut items: Vec<Item> = Vec::new();
+    loop {
+        items.push(get(k(0, 0, items.len() as u8 % 4, 0)));
+        if build(&items).len() > 741 {
+            items.pop();
+            break;
+        }
+    }
+    let n = items.len();
+    let f = build(&items);
+    assert!(f.len() <= 741 && f.len() > 700, "{}", f.len());
+    s.write_all(&f).await.unwrap();
+    let r = Reply::decode(&read_reply_bytes(&mut s).await).unwrap();
+    // Processed: 8 bytes per RSP, so the 780 byte reply budget cuts it.
+    assert_eq!(h.requests_seen(), 1);
+    assert_eq!(rsps(&r).len(), 780 / 8, "{n} GETs");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn reply_budget_answers_partially_then_not_at_all() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    // 20 band GETs: complete (5 RSPs per band, 760 bytes).
+    let r = req(&mut s, band_gets(20), 1).await;
+    assert_eq!(rsps(&r).len(), 100);
+    assert!(rsp_bytes(&r) <= 780);
+    // 24: partial, at most 780 bytes of RSPs.
+    let r = req(&mut s, band_gets(24), 2).await;
+    let n = rsps(&r).len();
+    assert!((100..120).contains(&n), "{n}");
+    assert!(rsp_bytes(&r) <= 780);
+    // 36: no reply at all, but the unit still works afterwards.
+    let mut b = RequestBuilder::new();
+    for it in band_gets(36) {
+        b.push(it);
+    }
+    s.write_all(&b.build(0, 3)).await.unwrap();
+    let mut one = [0u8; 1];
+    assert!(
+        timeout(Duration::from_millis(300), s.read(&mut one))
+            .await
+            .is_err(),
+        "an oversized answer must not be sent"
+    );
+    let r = req(&mut s, vec![get(k(0, 0, 0, 0))], 4).await;
+    assert_eq!(rsps(&r).len(), 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn peq_get_returns_the_whole_band() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    for m in [1u8, 2, 3, 0, 24] {
+        let r = req(&mut s, vec![get(k(5, m, 129, 2))], 1).await;
+        let got: Vec<u8> = rsps(&r).iter().map(|(kk, _)| kk.member_id.0).collect();
+        assert_eq!(got, vec![3, 1, 2, 0, 24], "GET of member {m}");
+        assert!(
+            rsps(&r)
+                .iter()
+                .all(|(kk, _)| kk.channel == 129 && kk.index == 2)
+        );
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn preset_names_use_the_count_index_and_empties_collapse() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    // Slots 1..5 are stored, 6.. are empty.
+    let r = req(
+        &mut s,
+        vec![
+            get(k(9, 16, 5, 0)),
+            get(k(9, 16, 6, 0)),
+            get(k(9, 16, 7, 0)),
+            get(k(9, 16, 9, 0)),
+        ],
+        1,
+    )
+    .await;
+    let got = rsps(&r);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].0, k(9, 16, 5, 100));
+    assert_eq!(got[0].1, name16("Preset 5"));
+    assert_eq!(got[1].0, k(9, 16, 6, 100));
+    assert_eq!(got[1].1.len(), 16);
+    assert_eq!(&got[1].1[..3], &[0, 7, 9]);
+    assert!(got[1].1[3..].iter().all(|&b| b == 0));
+    // A single empty slot: first byte 0 and nothing else.
+    let r = req(&mut s, vec![get(k(9, 16, 20, 0))], 2).await;
+    assert_eq!(rsp_of(&r, k(9, 16, 20, 100)), vec![0u8; 16]);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn second_controller_is_refused_while_a_session_is_open() {
+    let (h, mut s) = sim(SimConfig::local()).await;
+    req(&mut s, vec![], 1).await;
+    // A discovery probe on a second connection fails.
+    let mut p = TcpStream::connect(h.local_addr()).await.unwrap();
+    let _ = p.write_all(&announce::discovery_probe()).await;
+    expect_closed(&mut p).await;
+    // The first session is unaffected.
+    req(&mut s, vec![], 2).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn next_connection_is_accepted_after_the_cooldown() {
+    let cfg = SimConfig {
+        reconnect_cooldown: Duration::from_millis(400),
+        ..SimConfig::local()
+    };
+    let (h, mut s) = sim(cfg).await;
+    req(&mut s, vec![], 1).await;
+    s.write_all(b"DDRESETCONNECTIO").await.unwrap();
+    expect_closed(&mut s).await;
+    // Too early: accepted by the OS, closed by the unit.
+    let mut early = TcpStream::connect(h.local_addr()).await.unwrap();
+    let _ = early.write_all(&announce::discovery_probe()).await;
+    expect_closed(&mut early).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let mut s = TcpStream::connect(h.local_addr()).await.unwrap();
+    req(&mut s, vec![], 2).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn multi_controller_mode_serves_two_sessions() {
+    let cfg = SimConfig {
+        single_controller: false,
+        ..SimConfig::local()
+    };
+    let (h, mut a) = sim(cfg).await;
+    let mut b = TcpStream::connect(h.local_addr()).await.unwrap();
+    req(&mut a, vec![], 1).await;
+    req(&mut b, vec![], 1).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn first_reply_on_a_connection_is_slow() {
+    let cfg = SimConfig {
+        first_reply_delay: Duration::from_millis(250),
+        ..SimConfig::local()
+    };
+    let (h, mut s) = sim(cfg).await;
+    let t = std::time::Instant::now();
+    req(&mut s, vec![], 1).await;
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
+    let t = std::time::Instant::now();
+    req(&mut s, vec![], 2).await;
+    assert!(
+        t.elapsed() < Duration::from_millis(150),
+        "{:?}",
+        t.elapsed()
+    );
+    h.shutdown().await;
+}
+
+#[test]
+fn defaults_are_realistic_and_local_is_fast() {
+    let d = SimConfig::default();
+    assert!(d.single_controller);
+    assert_eq!(d.reconnect_cooldown, Duration::from_secs(1));
+    assert_eq!(d.first_reply_delay, Duration::from_millis(200));
+    let l = SimConfig::local();
+    assert!(l.reconnect_cooldown < Duration::from_millis(200));
+    assert!(l.first_reply_delay.is_zero());
+    let _ = EngValue::Bool(true);
 }

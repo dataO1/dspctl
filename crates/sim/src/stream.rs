@@ -18,8 +18,11 @@ use dspctl_proto::cipher::{CODE_TABLE, frame_checksum, xor_request};
 use dspctl_proto::frame::opcode;
 use dspctl_proto::{Key, MemberId, StructId};
 
-/// Device-side maximum request length (DDN code 5, protocol.md 2.5).
-pub const MAX_REQUEST: usize = 1200;
+/// Largest request the unit takes: a 772-byte request was refused with DDN
+/// code 2, n1 = 736, n2 = 767 (only 741 bytes taken; protocol.md 11.2).
+pub const MAX_REQUEST: usize = 741;
+/// Legacy-framed requests are scanned for their trailer this far.
+const LEGACY_SCAN_LIMIT: usize = 1200;
 
 /// One decoded request item. Unlike `dspctl_proto::Item` this keeps the
 /// opcode, so FACTORY (10) items can be told apart from SETs (1.3).
@@ -305,12 +308,14 @@ impl Splitter {
         }
         let total = field + 5;
         if total > MAX_REQUEST {
-            let bytes = self.take_all();
+            // Refused without processing. The rest of the frame is
+            // discarded as it arrives so the stream stays aligned.
+            let bytes = self.take_skip(total);
             let msg = format!("request length {total} > {MAX_REQUEST}: {}", head(&bytes));
             return Some(Event::Bad {
-                code: 5,
-                n1: field as u16,
-                n2: 0,
+                code: 2,
+                n1: (MAX_REQUEST - 5) as u16,
+                n2: field as u16,
                 msg,
                 bytes,
             });
@@ -442,7 +447,7 @@ pub fn parse_items(plain: &[u8]) -> Result<Vec<RawItem>, String> {
 fn legacy_len(b: &[u8]) -> Result<Option<usize>, String> {
     let mut p = 4;
     loop {
-        if p > MAX_REQUEST {
+        if p > LEGACY_SCAN_LIMIT {
             return Err("no trailer within 1200 bytes".into());
         }
         let Some(&first) = b.get(p) else {

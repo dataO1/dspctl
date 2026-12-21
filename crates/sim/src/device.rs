@@ -8,6 +8,7 @@ use std::time::Instant;
 use dspctl_proto::frame::opcode;
 use dspctl_proto::key::{Format, OUTPUT_BASE, access, user};
 use dspctl_proto::model::{Kind, ParamDef, SBD44_D4, status};
+use dspctl_proto::setup::{self, EngValue, Setup};
 use dspctl_proto::value::{self, Value};
 use dspctl_proto::{Fragment, Key, MemberId as M, StructId as S};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,18 @@ use crate::stream::{RawItem, hex};
 /// Largest reply the vendor client accepts is 1280 bytes: 10-byte header,
 /// fragments, 2-byte checksum fragment.
 pub const MAX_REPLY_PAYLOAD: usize = 1280 - 10 - 2;
+/// Bytes of RSP items the unit puts into one reply (measured, protocol.md
+/// 11.3: 20 PEQ-band GETs = 760 bytes complete, 24 = 912 partial).
+pub const RSP_BUDGET: usize = 780;
+/// A request whose answer would carry more than this many bytes of RSP items
+/// is not answered at all (11.3: 36 band GETs = 1368 bytes got no reply).
+/// UNCERTAIN: the firmware's real rule; 1280 is the vendor receive buffer.
+pub const RSP_NO_REPLY: usize = 1280;
+/// Preset count carried in the index of a preset-name RSP (11.6).
+const PRESET_COUNT_INDEX: u8 = PRESET_SLOTS;
+/// The empty preset of the real unit (fw 3.9.3 build 51023), read with
+/// `dspctl defaults learn`.
+const EMPTY_PRESET_TOML: &str = include_str!("../data/empty-1_10_51.toml");
 
 const fn key(s: u8, m: u8, c: u8, i: u8) -> Key {
     Key::new(S(s), M(m), c, i)
@@ -54,9 +67,9 @@ pub const SW_VERSION: i64 = 4 << 16;
 pub const BUILD_NUMBER: i64 = 51023;
 /// Unknown on real hardware; the skin id's last byte is used.
 pub const MODEL_NUMBER: i64 = 51;
-/// Captured HW status value (5.3). Bit 0 (InitRunning) is set in both
-/// captured values, so it is kept.
-pub const DEFAULT_STATUS: i64 = 0x7001;
+/// HW status after power-on and after a recall on the real unit (11.9). Bit
+/// 0 (InitRunning) is set in all captured values, so it is kept.
+pub const DEFAULT_STATUS: i64 = 0x7501;
 
 /// ADC indices rotated through, as captured (4.3): 24 = unit temperature
 /// sensors 0/1, the others read 0.
@@ -197,6 +210,11 @@ fn rsp(k: Key, mut bytes: Vec<u8>) -> Fragment {
     }
 }
 
+/// `(9,16,n,0)` with n > 0: a preset slot name.
+fn is_slot_name(k: Key) -> bool {
+    k.struct_id == S::PRESET_GLOBAL && k.member_id == M::SHORT_NAME && k.channel > 0 && k.index == 0
+}
+
 fn ch_name(ch: u8) -> String {
     if ch >= OUTPUT_BASE {
         format!("Out {}", ch - OUTPUT_BASE + 1)
@@ -253,7 +271,11 @@ fn factory_state(cfg: &DeviceCfg) -> (HashMap<Key, Value>, HashMap<Key, Vec<u8>>
             set(key(13, 44, ch, 0), Value::Int(0x10 + i64::from(ch)));
         }
     }
-    set(K_UNIT_NAME, Value::Str("D4-3500 SIM".into()));
+    // The unit's own empty preset overrides the model defaults (11.11).
+    for (k, val) in empty_preset() {
+        set(k, val);
+    }
+    set(K_UNIT_NAME, Value::Str("SBD44".into()));
     set(K_SW_VERSION, Value::Int(SW_VERSION));
     set(K_BUILD_NUMBER, Value::Int(BUILD_NUMBER));
     set(K_MODEL_FIRMWARE, Value::Int(0));
@@ -314,6 +336,52 @@ fn factory_state(cfg: &DeviceCfg) -> (HashMap<Key, Value>, HashMap<Key, Vec<u8>>
         }
     }
     (v, raw)
+}
+
+/// The empty preset of the real unit as key/raw-value pairs. Raw values are
+/// not clamped: the unit's output limiters read 13.1 dB, above the 12.6 dB
+/// the model accepts for writes.
+pub fn empty_preset() -> Vec<(Key, Value)> {
+    let setup = Setup::from_toml(EMPTY_PRESET_TOML).expect("embedded empty preset parses");
+    let mut out = Vec::new();
+    for (path, p) in setup::paths(&SBD44_D4) {
+        let Some(ev) = setup.values.get(&path) else {
+            continue;
+        };
+        let raw = match (p.def.kind, ev) {
+            (Kind::Number { scale, .. }, EngValue::Number(n)) => {
+                Value::Int((n * scale).round() as i64)
+            }
+            _ => match setup::to_raw(&p, ev) {
+                Ok(v) => v,
+                Err(e) => panic!("embedded empty preset: {path}: {e}"),
+            },
+        };
+        out.push((p.key, raw));
+    }
+    out
+}
+
+/// Whether the real unit copies a write of `k` to the linked partner channel
+/// (the same rule the app mirrors with).
+fn mirrors(k: &Key) -> bool {
+    is_preset_key(k)
+        && !matches!(
+            k.struct_id,
+            S::LINK
+                | S::CHANNEL
+                | S::GLOBAL
+                | S::PRESET_GLOBAL
+                | S::MIXER
+                | S::COMMAND
+                | S::MUTE
+                | S::UI_CONTROL
+        )
+}
+
+/// Link flag key of the pair a channel belongs to.
+fn link_key(ch: u8) -> Key {
+    key(S::LINK.0, M::LINK.0, ch & !1, 2)
 }
 
 fn snapshot_of(values: &HashMap<Key, Value>, raw: &HashMap<Key, Vec<u8>>) -> Snapshot {
@@ -508,8 +576,9 @@ impl Device {
     }
 
     /// Process one request; returns the reply fragments (without CHECKSUM)
-    /// and a one-line summary for the trace.
-    pub fn handle(&mut self, items: &[RawItem]) -> (Vec<Fragment>, String) {
+    /// and a one-line summary for the trace. `None`: the request was applied
+    /// but its answer is too large and the unit sends no reply (11.3).
+    pub fn handle(&mut self, items: &[RawItem]) -> Option<(Vec<Fragment>, String)> {
         self.requests += 1;
         let has_set = items.iter().any(|i| i.op != opcode::GET);
         // Poll and SET replies carry meters; a pure-GET reply carries only
@@ -517,8 +586,25 @@ impl Device {
         let meters = items.is_empty() || has_set || self.cfg.meters_in_get_replies;
         let mut frags = if meters { self.meters() } else { Vec::new() };
         let n_meter = frags.len();
+        // Empty preset slots asked for in this request, answered once (11.6).
+        let mut empties: Vec<u8> = Vec::new();
+        for it in items {
+            if it.op == opcode::GET
+                && is_slot_name(it.key)
+                && self
+                    .presets
+                    .get(usize::from(it.key.channel))
+                    .is_some_and(Option::is_none)
+                && !empties.contains(&it.key.channel)
+            {
+                empties.push(it.key.channel);
+            }
+        }
         for it in items {
             match it.op {
+                opcode::GET if is_slot_name(it.key) => {
+                    self.get_slot_name(it.key.channel, &empties, &mut frags)
+                }
                 opcode::GET => self.handle_get(it.key, &mut frags),
                 _ => {
                     if let Some((k, b)) = self.handle_set(it) {
@@ -527,33 +613,56 @@ impl Device {
                 }
             }
         }
-        // The vendor client reads each reply with a single recv(1280) and drops
-        // any frame that is not complete in it (d_protocol.py:2432, 4918), so
-        // real units cannot send more. Keep replies within that budget and
-        // drop trailing RSPs; the client re-requests unanswered keys.
-        // UNCERTAIN: the firmware's exact cut-off rule.
-        let mut size = 0usize;
-        let mut keep = frags.len();
-        for (i, f) in frags.iter().enumerate() {
-            let fsize = if f.opcode == opcode::ACTIVITY_LOG {
+        // The unit answers about 780 bytes of RSP items per reply and sends
+        // nothing at all when the answer would be far larger (11.3). The
+        // vendor client re-requests unanswered keys.
+        let fsize = |f: &Fragment| {
+            if f.opcode == opcode::ACTIVITY_LOG {
                 1 + f.data.len()
             } else {
                 2 + f.data.len()
-            };
-            if size + fsize > MAX_REPLY_PAYLOAD {
+            }
+        };
+        let rsp_total: usize = frags[n_meter..]
+            .iter()
+            .filter(|f| f.opcode == opcode::RSP)
+            .map(fsize)
+            .sum();
+        if rsp_total > RSP_NO_REPLY {
+            debug!("reply of {rsp_total} RSP bytes exceeds {RSP_NO_REPLY}: no reply");
+            return None;
+        }
+        let mut used = 0usize;
+        let mut cut = false;
+        let mut dropped = 0usize;
+        let mut kept: Vec<Fragment> = Vec::with_capacity(frags.len());
+        for (i, f) in frags.into_iter().enumerate() {
+            if i >= n_meter && f.opcode == opcode::RSP {
+                if cut || used + fsize(&f) > RSP_BUDGET {
+                    cut = true;
+                    dropped += 1;
+                    continue;
+                }
+                used += fsize(&f);
+            }
+            kept.push(f);
+        }
+        let mut frags = kept;
+        if dropped > 0 {
+            debug!("reply budget: dropping {dropped} RSPs beyond {RSP_BUDGET} bytes");
+        }
+        // The vendor client reads each reply with a single recv(1280) and drops
+        // any frame that is not complete in it (d_protocol.py:2432, 4918).
+        let mut size = 0usize;
+        let mut keep = frags.len();
+        for (i, f) in frags.iter().enumerate() {
+            if size + fsize(f) > MAX_REPLY_PAYLOAD {
                 keep = i;
                 break;
             }
-            size += fsize;
+            size += fsize(f);
         }
-        if keep < frags.len() {
-            debug!(
-                "reply budget: dropping {} of {} fragments",
-                frags.len() - keep,
-                frags.len()
-            );
-            frags.truncate(keep);
-        }
+        frags.truncate(keep);
         let rsps: Vec<String> = frags[n_meter.min(frags.len())..]
             .iter()
             .map(describe_fragment)
@@ -564,12 +673,45 @@ impl Device {
             rsps.len(),
             rsps.join(", ")
         );
-        (frags, summary)
+        Some((frags, summary))
+    }
+
+    /// Preset slot name RSP: the index carries the preset count. Empty slots
+    /// are answered once per request with a first byte 0 followed by the
+    /// numbers of the further empty slots asked for (11.6).
+    fn get_slot_name(&self, n: u8, empties: &[u8], out: &mut Vec<Fragment>) {
+        let Some(slot) = self.presets.get(usize::from(n)) else {
+            return;
+        };
+        let k = key(9, 16, n, PRESET_COUNT_INDEX);
+        match slot {
+            Some(p) => out.push(rsp(
+                k,
+                encode(M::SHORT_NAME.format(), &Value::Str(p.name.clone())),
+            )),
+            None if empties.first() == Some(&n) => {
+                let mut b = vec![0u8];
+                b.extend_from_slice(&empties[1..]);
+                b.resize(16, 0);
+                out.push(rsp(k, b));
+            }
+            None => {}
+        }
     }
 
     fn handle_get(&mut self, k: Key, out: &mut Vec<Fragment>) {
         if k.struct_id == S::GLOBAL && k.member_id == M::ACTIVITY_LOG {
             out.push(self.activity_log(k.index));
+            return;
+        }
+        // A GET of any member of a PEQ band returns the whole band (11.4).
+        if k.struct_id == S::PEQ && self.values.contains_key(&k) {
+            for m in [M::TYPE, M::FREQ, M::Q, M::GAIN, M::ON] {
+                let bk = Key::new(S::PEQ, m, k.channel, k.index);
+                if let Some(b) = self.read_bytes(bk) {
+                    out.push(rsp(bk, b));
+                }
+            }
             return;
         }
         let Some(b) = self.read_bytes(k) else {
@@ -725,7 +867,14 @@ impl Device {
                 ipv4(v.as_int().unwrap_or(0))
             );
         }
-        self.values.insert(k, v);
+        self.values.insert(k, v.clone());
+        // A linked pair copies every write onto the partner (11.11).
+        if mirrors(&k) && self.int(link_key(k.channel)) != 0 {
+            let partner = Key::new(k.struct_id, k.member_id, k.channel ^ 1, k.index);
+            if self.values.contains_key(&partner) {
+                self.values.insert(partner, v);
+            }
+        }
         self.mark_changed(k);
     }
 
@@ -916,7 +1065,30 @@ impl Device {
         }
         self.values
             .insert(K_PRESET_NAME, Value::Str(p.name.clone()));
+        self.derive_comp();
         self.set_status_bit(status::PRESET_CHANGED, false);
+    }
+
+    /// Output compressor block 0 is derived from the limiter on every load:
+    /// ratio 25.5, hold 0, release = limiter release (11.11). Inputs are left
+    /// alone: the real empty preset holds 50 ms hold there.
+    fn derive_comp(&mut self) {
+        for ch in SBD44_D4.output_channels() {
+            let ps = SBD44_D4.channel_params(ch);
+            let find = |id: &str| ps.iter().find(|p| p.def.id == id).map(|p| p.key);
+            let (Some(ratio), Some(hold), Some(rel), Some(lim)) = (
+                find("comp.ratio"),
+                find("comp.hold"),
+                find("comp.release"),
+                find("limiter.release"),
+            ) else {
+                continue;
+            };
+            let lim_release = self.int(lim);
+            self.values.insert(ratio, Value::Int(255));
+            self.values.insert(hold, Value::Int(0));
+            self.values.insert(rel, Value::Int(lim_release));
+        }
     }
 
     fn load_empty(&mut self) {

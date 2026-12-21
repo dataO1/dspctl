@@ -1,0 +1,1290 @@
+# Empty preset learned from the unit (firmware build 51023).
+# dspctl setup for ALLDSP SBD44 + D4 (Sinbosen D4-3500)
+# Units: gain/threshold dB, freq Hz, delay ms, align_delay cm, times ms, q and ratio plain.
+# Complete: applying resets every channel parameter not listed here to its
+# default (unit settings and channel names excepted). For a file that only
+# changes what it lists, set mode = "partial".
+
+[meta]
+name = "unit empty preset"
+model = "1_10_51"
+
+[in1]
+input_select = "Analog 1+2"
+name = "In 1"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+link = true
+
+[in1.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in1.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in1.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.11]
+type = "Bell"
+freq = 67.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.12]
+type = "Bell"
+freq = 200.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.13]
+type = "Bell"
+freq = 600.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.14]
+type = "Bell"
+freq = 1800.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.peq.15]
+type = "Bell"
+freq = 5400.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in1.comp]
+gain = 0.0
+release = 50.0
+hold = 50.0
+ratio = 25.5
+
+[in1.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in1.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in1.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in1.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in1.limiter]
+threshold = 24.0
+release = 50.0
+attack = 4.0
+
+[in2]
+input_select = "Dante 3"
+name = "In 2"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+
+[in2.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in2.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in2.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.11]
+type = "Bell"
+freq = 67.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.12]
+type = "Bell"
+freq = 200.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.13]
+type = "Bell"
+freq = 600.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.14]
+type = "Bell"
+freq = 1800.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.peq.15]
+type = "Bell"
+freq = 5400.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in2.comp]
+gain = 0.0
+release = 50.0
+hold = 50.0
+ratio = 25.5
+
+[in2.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in2.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in2.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in2.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in2.limiter]
+threshold = 24.0
+release = 50.0
+attack = 4.0
+
+[in3]
+input_select = "Dante 1"
+name = "In 3"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+link = true
+
+[in3.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in3.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in3.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.11]
+type = "Bell"
+freq = 67.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.12]
+type = "Bell"
+freq = 200.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.13]
+type = "Bell"
+freq = 600.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.14]
+type = "Bell"
+freq = 1800.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.peq.15]
+type = "Bell"
+freq = 5400.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in3.comp]
+gain = 0.0
+release = 50.0
+hold = 50.0
+ratio = 25.5
+
+[in3.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in3.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in3.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in3.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in3.limiter]
+threshold = 24.0
+release = 50.0
+attack = 4.0
+
+[in4]
+input_select = "Dante 2"
+name = "In 4"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+
+[in4.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in4.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[in4.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.11]
+type = "Bell"
+freq = 67.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.12]
+type = "Bell"
+freq = 200.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.13]
+type = "Bell"
+freq = 600.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.14]
+type = "Bell"
+freq = 1800.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.peq.15]
+type = "Bell"
+freq = 5400.0
+q = 1.0
+gain = 0.0
+on = false
+
+[in4.comp]
+gain = 0.0
+release = 50.0
+hold = 50.0
+ratio = 25.5
+
+[in4.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in4.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in4.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in4.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[in4.limiter]
+threshold = 24.0
+release = 50.0
+attack = 4.0
+
+[out1]
+name = "Out 1"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+align_delay = 0.0
+link = true
+
+[out1.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out1.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out1.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out1.comp]
+gain = 0.0
+release = 50.0
+hold = 0.0
+ratio = 25.5
+
+[out1.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out1.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out1.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out1.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out1.limiter]
+threshold = 13.1
+release = 50.0
+attack = 4.0
+
+[out1.mixer]
+in1 = 0.0
+in2 = -48.0
+in3 = -48.0
+in4 = -48.0
+
+[out2]
+name = "Out 2"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+align_delay = 0.0
+
+[out2.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out2.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out2.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out2.comp]
+gain = 0.0
+release = 50.0
+hold = 0.0
+ratio = 25.5
+
+[out2.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out2.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out2.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out2.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out2.limiter]
+threshold = 13.1
+release = 50.0
+attack = 4.0
+
+[out2.mixer]
+in1 = -48.0
+in2 = 0.0
+in3 = -48.0
+in4 = -48.0
+
+[out3]
+name = "Out 3"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+align_delay = 0.0
+link = true
+
+[out3.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out3.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out3.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out3.comp]
+gain = 0.0
+release = 50.0
+hold = 0.0
+ratio = 25.5
+
+[out3.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out3.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out3.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out3.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out3.limiter]
+threshold = 13.1
+release = 50.0
+attack = 4.0
+
+[out3.mixer]
+in1 = 0.0
+in2 = -48.0
+in3 = -48.0
+in4 = -48.0
+
+[out4]
+name = "Out 4"
+gain = 0.0
+mute = false
+invert = false
+delay = 0.0
+align_delay = 0.0
+
+[out4.hpf]
+freq = 19.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out4.lpf]
+freq = 20002.0
+type = "Linkwitz-Riley 24"
+on = false
+
+[out4.peq.1]
+type = "Bell"
+freq = 20.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.2]
+type = "Bell"
+freq = 40.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.3]
+type = "Bell"
+freq = 80.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.4]
+type = "Bell"
+freq = 160.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.5]
+type = "Bell"
+freq = 320.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.6]
+type = "Bell"
+freq = 640.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.7]
+type = "Bell"
+freq = 1280.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.8]
+type = "Bell"
+freq = 2560.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.9]
+type = "Bell"
+freq = 5120.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.peq.10]
+type = "Bell"
+freq = 10240.0
+q = 1.0
+gain = 0.0
+on = false
+
+[out4.comp]
+gain = 0.0
+release = 50.0
+hold = 0.0
+ratio = 25.5
+
+[out4.blc.1]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out4.blc.2]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out4.blc.3]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out4.blc.4]
+type = "Full range"
+freq = 1000.0
+q = 1.0
+on = true
+threshold = 24.0
+ratio = 5.0
+attack = 50.0
+release = 50.0
+
+[out4.limiter]
+threshold = 13.1
+release = 50.0
+attack = 4.0
+
+[out4.mixer]
+in1 = -48.0
+in2 = 0.0
+in3 = -48.0
+in4 = -48.0

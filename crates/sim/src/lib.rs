@@ -13,7 +13,7 @@ mod stream;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use dspctl_proto::{Announcement, Key, Reply};
@@ -98,6 +98,16 @@ pub struct SimConfig {
     /// style). Off by default: the real capture G3 shows RSPs only.
     pub meters_in_get_replies: bool,
     pub seed: u64,
+    /// The unit serves one controller at a time (protocol.md 11.7): while a
+    /// session is open, further TCP connections are accepted and closed at
+    /// once, so a discovery probe fails.
+    pub single_controller: bool,
+    /// After a session ends the unit accepts the next connection only after
+    /// this long (about 1 s on the real unit). Needs `single_controller`.
+    pub reconnect_cooldown: Duration,
+    /// Extra delay of the first reply on each connection (about 200 ms on
+    /// the real unit).
+    pub first_reply_delay: Duration,
 }
 
 impl Default for SimConfig {
@@ -126,15 +136,21 @@ impl Default for SimConfig {
             fixed_meters: None,
             meters_in_get_replies: false,
             seed: 0x005E_EDD4_3500,
+            single_controller: true,
+            reconnect_cooldown: Duration::from_secs(1),
+            first_reply_delay: Duration::from_millis(200),
         }
     }
 }
 
 impl SimConfig {
-    /// Config for tests: loopback, ephemeral port, no announce.
+    /// Config for tests: loopback, ephemeral port, no announce, short
+    /// connection delays (one controller at a time stays on).
     pub fn local() -> Self {
         Self {
             bind: "127.0.0.1:0".parse().expect("static addr"),
+            reconnect_cooldown: Duration::from_millis(50),
+            first_reply_delay: Duration::ZERO,
             ..Self::default()
         }
     }
@@ -144,15 +160,47 @@ impl SimConfig {
     }
 }
 
+/// One-controller-at-a-time bookkeeping.
+#[derive(Default)]
+struct Gate {
+    active: usize,
+    last_close: Option<Instant>,
+}
+
 struct Shared {
     dev: Mutex<Device>,
     cfg: SimConfig,
     save: Notify,
+    gate: Mutex<Gate>,
 }
 
 impl Shared {
     fn dev(&self) -> MutexGuard<'_, Device> {
         self.dev.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn gate(&self) -> MutexGuard<'_, Gate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Decide whether a new connection is served (protocol.md 11.7).
+    fn admit(&self) -> bool {
+        let mut g = self.gate();
+        if self.cfg.single_controller
+            && (g.active > 0
+                || g.last_close
+                    .is_some_and(|t| t.elapsed() < self.cfg.reconnect_cooldown))
+        {
+            return false;
+        }
+        g.active += 1;
+        true
+    }
+
+    fn released(&self) {
+        let mut g = self.gate();
+        g.active = g.active.saturating_sub(1);
+        g.last_close = Some(Instant::now());
     }
 
     fn after_change(&self, dev: &mut Device) {
@@ -281,6 +329,7 @@ pub async fn spawn(cfg: SimConfig) -> anyhow::Result<SimHandle> {
         dev: Mutex::new(dev),
         cfg: cfg.clone(),
         save: Notify::new(),
+        gate: Mutex::new(Gate::default()),
     });
     let (tx, rx) = watch::channel(false);
     let mut tasks = vec![tokio::spawn(accept_loop(
@@ -324,6 +373,11 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>, mut rx: watch::
             r = listener.accept() => match r {
                 Ok((sock, peer)) => {
                     n += 1;
+                    if !shared.admit() {
+                        info!(target: "dspctl_sim", "connection {n} from {peer} refused: unit busy");
+                        drop(sock);
+                        continue;
+                    }
                     info!(target: "dspctl_sim", "connection {n} from {peer}");
                     conns.spawn(serve_conn(sock, peer, shared.clone(), rx.clone(), n));
                 }
@@ -390,9 +444,10 @@ async fn serve_conn(
     let mut sp = Splitter::default();
     let mut rng = Rng::new(shared.cfg.seed ^ conn.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut buf = vec![0u8; 4096];
+    let mut first_reply = true;
     'outer: loop {
         while let Some(ev) = sp.next_event() {
-            match handle_event(ev, peer, &shared, &mut wr, &mut rng).await {
+            match handle_event(ev, peer, &shared, &mut wr, &mut rng, &mut first_reply).await {
                 Ok(true) => {}
                 Ok(false) => break 'outer,
                 Err(e) => {
@@ -415,7 +470,7 @@ async fn serve_conn(
         match read {
             None => {
                 if let Some(ev) = sp.flush_incomplete()
-                    && handle_event(ev, peer, &shared, &mut wr, &mut rng)
+                    && handle_event(ev, peer, &shared, &mut wr, &mut rng, &mut first_reply)
                         .await
                         .is_err()
                 {
@@ -434,6 +489,7 @@ async fn serve_conn(
         }
     }
     let _ = wr.shutdown().await;
+    shared.released();
     info!(target: "dspctl_sim", "connection {conn} from {peer} closed");
 }
 
@@ -444,6 +500,7 @@ async fn handle_event(
     shared: &Shared,
     wr: &mut OwnedWriteHalf,
     rng: &mut Rng,
+    first_reply: &mut bool,
 ) -> std::io::Result<bool> {
     match ev {
         Event::Probe(b) => {
@@ -493,11 +550,15 @@ async fn handle_event(
                 );
                 trace!(target: "dspctl_sim", "{peer} rx frame: {}", hex(&f.bytes));
             }
-            let (fragments, summary) = {
+            let answer = {
                 let mut d = shared.dev();
                 let r = d.handle(&items);
                 shared.after_change(&mut d);
                 r
+            };
+            let Some((fragments, summary)) = answer else {
+                debug!(target: "dspctl_sim", "{peer} #{}: answer too large, no reply", f.pc_id);
+                return Ok(true);
             };
             let reply = Reply {
                 header: [0; 4],
@@ -513,6 +574,10 @@ async fn handle_event(
             }
             debug!(target: "dspctl_sim", "{peer} tx #{} ({} bytes): {summary}", f.pc_id, reply.len());
             trace!(target: "dspctl_sim", "{peer} tx frame: {}", hex(&reply));
+            // The first reply on a new connection is slow (protocol.md 11.7).
+            if std::mem::take(first_reply) && !shared.cfg.first_reply_delay.is_zero() {
+                tokio::time::sleep(shared.cfg.first_reply_delay).await;
+            }
             if !faults.extra_latency.is_zero() {
                 tokio::time::sleep(faults.extra_latency).await;
             }
