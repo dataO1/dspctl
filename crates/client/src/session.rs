@@ -834,6 +834,10 @@ struct Session {
     max_request: usize,
     /// Set when the last exchange ended in a size NACK.
     size_nack: bool,
+    /// Writes whose echo never came: the value sent, checked by a read-back
+    /// before anything is reported (the unit applies writes it does not
+    /// always echo when replies are busy).
+    verify: HashMap<Key, Value>,
 }
 
 impl Session {
@@ -856,6 +860,7 @@ impl Session {
             temps: BTreeMap::new(),
             connect_tx: Some(connect_tx),
             fatal: None,
+            verify: HashMap::new(),
             my_id: 1,
             hw_id: 0,
             rxbuf: Vec::new(),
@@ -1133,6 +1138,8 @@ impl Session {
     }
 
     fn add_write(&mut self, r: WriteReq) {
+        // A new value replaces any read-back check of an older one.
+        self.verify.remove(&r.key);
         if let Some(w) = self
             .writes
             .iter_mut()
@@ -1372,6 +1379,7 @@ impl Session {
         self.writes = queued;
         let confirmed: HashSet<Key> = in_flight.iter().map(|w| w.key).collect();
         let mut retry = Vec::new();
+        let mut verify_gets: Vec<Key> = Vec::new();
         for mut w in in_flight {
             w.in_flight = false;
             let superseded = self.writes.iter().position(|q| q.key == w.key);
@@ -1390,10 +1398,25 @@ impl Session {
                     let e = echo.clone();
                     w.resolve(|| Outcome::Echoed(e.clone()));
                 }
+                // A newer value for the key is queued: it decides, this one
+                // is history (a drag sends many in a row).
+                None if !w.once && superseded.is_some() => {
+                    let p = superseded.unwrap_or_default();
+                    let q = &mut self.writes[p];
+                    q.ids.append(&mut w.ids);
+                    q.waiters.append(&mut w.waiters);
+                }
                 None if w.once || w.attempts + 1 >= WRITE_RETRIES => {
-                    tracing::warn!("write {} not echoed by the unit", w.key);
-                    if w.key != CHECK_PASSWORD {
-                        self.sh.emit(Event::WriteFailed(w.key));
+                    if w.once || is_private(&w.key) {
+                        tracing::warn!("write {} not echoed by the unit", w.key);
+                        if w.key != CHECK_PASSWORD {
+                            self.sh.emit(Event::WriteFailed(w.key));
+                        }
+                    } else {
+                        // Read it back; report only if the unit has another value.
+                        tracing::debug!("write {} not echoed, verifying by read-back", w.key);
+                        self.verify.insert(w.key, w.value.clone());
+                        verify_gets.push(w.key);
                     }
                     w.resolve(|| Outcome::NoEcho);
                 }
@@ -1412,10 +1435,23 @@ impl Session {
         }
         retry.append(&mut self.writes);
         self.writes = retry;
+        if !verify_gets.is_empty() {
+            self.queue_gets(&verify_gets, false, None);
+        }
 
         // Other values. Ignored while a write to the key is pending (2.6).
         for (k, v) in rsps {
             if confirmed.contains(&k) || is_private(&k) || self.writes.iter().any(|w| w.key == k) {
+                continue;
+            }
+            if let Some(sent) = self.verify.remove(&k) {
+                if values_match(&k, &sent, &v) {
+                    tracing::debug!("write {k} confirmed by read-back");
+                } else {
+                    tracing::warn!("write {k}: unit has {v}, sent {sent}");
+                    self.sh.emit(Event::WriteFailed(k));
+                }
+                self.store(k, v, true);
                 continue;
             }
             let notify = self.gets.get(&k).is_some_and(|g| g.notify);
@@ -1432,6 +1468,9 @@ impl Session {
                 g.retries += 1;
                 if g.retries >= GET_RETRIES {
                     tracing::debug!("giving up on GET {k}");
+                    if self.verify.remove(k).is_some() {
+                        self.sh.emit(Event::WriteFailed(*k));
+                    }
                     done.push(*k);
                 }
             }

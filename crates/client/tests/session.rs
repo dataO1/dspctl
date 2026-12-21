@@ -170,7 +170,9 @@ async fn model_range_is_clamped_before_sending() {
 }
 
 #[tokio::test]
-async fn missing_echo_retries_then_fails() {
+async fn missing_echo_is_verified_by_read_back() {
+    // The unit applies the write but never echoes it: a read-back confirms
+    // it, nothing is reported.
     let (fake, h) = start().await;
     fake.with(|s| s.no_echo.insert(gain_in1()));
     let mut rx = h.subscribe();
@@ -178,11 +180,32 @@ async fn missing_echo_retries_then_fails() {
         h.set_confirmed(gain_in1(), Value::Int(-100)).await,
         Err(Error::Timeout)
     ));
-    wait_for(&mut rx, 500, |e| *e == Event::WriteFailed(gain_in1())).await;
     assert_eq!(
         fake.sets().len(),
         dspctl_client::session::WRITE_RETRIES as usize
     );
+    wait_for(&mut rx, 1000, |e| {
+        *e == Event::Value(gain_in1(), Value::Int(-100))
+    })
+    .await;
+    sleep(Duration::from_millis(300)).await;
+    while let Ok(e) = rx.try_recv() {
+        assert_ne!(e, Event::WriteFailed(gain_in1()));
+    }
+    fake.assert_clean();
+}
+
+#[tokio::test]
+async fn missing_echo_with_other_value_fails() {
+    // No echo, and the unit holds another value: reported as failed.
+    let (fake, h) = start().await;
+    fake.with(|s| {
+        s.no_echo.insert(gain_in1());
+        s.clamp.insert(gain_in1(), 0i16.to_be_bytes().to_vec());
+    });
+    let mut rx = h.subscribe();
+    let _ = h.set_confirmed(gain_in1(), Value::Int(-100)).await;
+    wait_for(&mut rx, 1000, |e| *e == Event::WriteFailed(gain_in1())).await;
     fake.assert_clean();
 }
 

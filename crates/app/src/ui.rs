@@ -176,6 +176,9 @@ struct Models {
     load_pvs: Rc<VecModel<PV>>,
 }
 
+/// Minimum time between two writes of the same parameter (drags).
+const WRITE_EVERY: Duration = Duration::from_millis(50);
+
 pub struct App {
     w: slint::Weak<AppWindow>,
     m: Models,
@@ -199,6 +202,10 @@ pub struct App {
     pending: Option<Action>,
     toast_timer: Timer,
     dirty: bool,
+    /// Per-key write throttle: when each key was last sent, and the newest
+    /// value held back while a drag sends faster than [`WRITE_EVERY`].
+    sent_at: HashMap<Key, Instant>,
+    held: HashMap<Key, (Value, bool)>,
     backup_dir: PathBuf,
     backup_files: Vec<PathBuf>,
     view: curves::View,
@@ -305,6 +312,8 @@ impl App {
             pending: None,
             toast_timer: Timer::default(),
             dirty: true,
+            sent_at: HashMap::new(),
+            held: HashMap::new(),
             backup_dir,
             backup_files: Vec::new(),
             view: curves::View::default(),
@@ -676,6 +685,7 @@ impl App {
     // ---- event intake ---------------------------------------------------------
 
     pub fn tick(&mut self) {
+        self.flush_held();
         let ib = {
             let mut g = lock(&self.inbox);
             let sess = g.sess;
@@ -1764,8 +1774,52 @@ impl App {
 
     // ---- writes ---------------------------------------------------------------
 
-    /// Queue a validated write. `linked` mirrors it to a linked partner.
+    /// Write a value, at most once per [`WRITE_EVERY`] per key: a drag
+    /// updates the screen at once, the unit gets the newest value every
+    /// 50 ms and always the final one (flushed from `tick`).
     fn write(&mut self, key: Key, value: Value, linked: bool) -> bool {
+        let now = Instant::now();
+        if self
+            .sent_at
+            .get(&key)
+            .is_some_and(|t| now.duration_since(*t) < WRITE_EVERY)
+        {
+            self.values.insert(key, value.clone());
+            self.held.insert(key, (value, linked));
+            self.dirty = true;
+            return true;
+        }
+        self.held.remove(&key);
+        self.sent_at.insert(key, now);
+        self.send_write(key, value, linked)
+    }
+
+    /// Send held drag values whose throttle window has passed.
+    fn flush_held(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<Key> = self
+            .held
+            .keys()
+            .filter(|k| {
+                self.sent_at
+                    .get(k)
+                    .is_none_or(|t| now.duration_since(*t) >= WRITE_EVERY)
+            })
+            .copied()
+            .collect();
+        for k in due {
+            if let Some((v, linked)) = self.held.remove(&k) {
+                self.sent_at.insert(k, now);
+                self.send_write(k, v, linked);
+            }
+        }
+    }
+
+    /// Queue a validated write. `linked` mirrors it to a linked partner.
+    fn send_write(&mut self, key: Key, value: Value, linked: bool) -> bool {
         let Some(h) = self.handle.clone() else {
             return false;
         };
