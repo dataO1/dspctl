@@ -59,6 +59,8 @@ pub const MAX_REQUEST_BYTES: usize = 512;
 pub const MAX_GETS_PER_REQUEST: usize = 16;
 /// Time the unit needs to release a closed control connection.
 const RECONNECT_SETTLE: Duration = Duration::from_secs(1);
+/// Attempts for the initial connect (see `connect`).
+const CONNECT_ATTEMPTS: u32 = 3;
 const NACK_DELAY: Duration = Duration::from_millis(50);
 /// Vendor refresh of HW status flags, mutes and current user while idle.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -655,9 +657,37 @@ pub(crate) async fn connect(
     announcement: Option<Announcement>,
     opts: ConnectOptions,
 ) -> Result<UnitHandle> {
+    // The unit serves one controller and needs a moment to release a
+    // connection that was just closed (measured on a real SBD44), so a
+    // connect right after another session ends can fail once. Retry.
+    let mut last = Error::Closed;
+    for attempt in 0..CONNECT_ATTEMPTS {
+        if attempt > 0 {
+            tracing::debug!("{addr}: connect attempt {} after: {last}", attempt + 1);
+            sleep(RECONNECT_SETTLE).await;
+        }
+        match connect_once(addr, announcement.clone(), opts.clone()).await {
+            Ok(h) => return Ok(h),
+            Err(e @ Error::Unsupported(_)) => return Err(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+async fn connect_once(
+    addr: SocketAddr,
+    announcement: Option<Announcement>,
+    opts: ConnectOptions,
+) -> Result<UnitHandle> {
     let ann = match announcement {
         Some(a) => a,
-        None => discovery::probe(addr, PROBE_TIMEOUT).await?,
+        None => {
+            let a = discovery::probe(addr, PROBE_TIMEOUT).await?;
+            // The unit needs ~1 s to release the probe connection.
+            sleep(RECONNECT_SETTLE).await;
+            a
+        }
     };
     let model = model_for(&ann).ok_or_else(|| Error::Unsupported(ann.skin_id()))?;
     let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -762,7 +792,10 @@ fn parse(buf: &mut Vec<u8>) -> Option<Parsed> {
     }
     if buf[2] != b'W' {
         let code = (buf[2] == b'N' && buf.len() >= 10).then(|| buf[5]);
-        tracing::debug!("NACK frame {:?} code {code:?}", String::from_utf8_lossy(&buf[..3]));
+        tracing::debug!(
+            "NACK frame {:?} code {code:?}",
+            String::from_utf8_lossy(&buf[..3])
+        );
         buf.clear();
         return Some(Parsed::Nack(code));
     }
@@ -913,6 +946,7 @@ impl Session {
                     a.mac
                 )));
             }
+            sleep(RECONNECT_SETTLE).await;
         }
         let s = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
@@ -1020,7 +1054,11 @@ impl Session {
                         // The unit could not take the request in one piece:
                         // resending the same bytes cannot help. Shrink.
                         self.max_request = (bytes.len() / 2).max(64);
-                        tracing::warn!("unit refused a {}-byte request; limiting to {}", bytes.len(), self.max_request);
+                        tracing::warn!(
+                            "unit refused a {}-byte request; limiting to {}",
+                            bytes.len(),
+                            self.max_request
+                        );
                         self.size_nack = true;
                         return None;
                     }
@@ -1270,9 +1308,35 @@ impl Session {
                         }
                     }
                     opcode::RSP => {
-                        let Some((k, vb)) = f.key_value() else {
+                        let Some((mut k, vb)) = f.key_value() else {
                             continue;
                         };
+                        // Preset slot names come back with the preset count
+                        // in `index` (e.g. (9,16,6,100) for a GET of
+                        // (9,16,6,0)), measured on a real SBD44.
+                        if k.struct_id == StructId::PRESET_GLOBAL
+                            && k.member_id == MemberId::SHORT_NAME
+                            && k.channel > 0
+                        {
+                            k.index = 0;
+                        }
+                        // Empty slots: the first byte is 0 and the following
+                        // non-zero bytes list further empty slot numbers
+                        // (protocol.md 5.2; seen on a real SBD44).
+                        if k.struct_id == StructId::PRESET_GLOBAL
+                            && k.member_id == MemberId::SHORT_NAME
+                            && k.channel > 0
+                            && vb.first() == Some(&0)
+                        {
+                            rsps.push((k, Value::Str(String::new())));
+                            for &n in vb[1..].iter().filter(|&&n| n != 0) {
+                                rsps.push((
+                                    key(StructId::PRESET_GLOBAL, MemberId::SHORT_NAME, n, 0),
+                                    Value::Str(String::new()),
+                                ));
+                            }
+                            continue;
+                        }
                         if matches!(k.struct_id, StructId::FIR | StructId::FIR_BLOCK) {
                             continue;
                         }

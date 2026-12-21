@@ -302,7 +302,7 @@ async fn read_and_wait(h: &UnitHandle, keys: &[Key]) -> Result<()> {
     let want: std::collections::BTreeSet<Key> = keys.iter().copied().collect();
     let mut got = std::collections::BTreeSet::new();
     h.read(keys);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 + keys.len() as u64 / 3);
     while got.len() < want.len() {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Ok(Event::Value(k, _))) if want.contains(&k) => {

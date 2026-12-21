@@ -774,3 +774,17 @@ Wrong or incomplete:
 5. Use stream reassembly for replies and verify byte 7 against `my_id`; the vendor does neither.
 6. Passwords and PIN are readable in plain text over the LAN and all access-right checks are client-side, as far as the client code shows. Treat the network as trusted-only.
 7. The key map is not discoverable from the device. Gate writes on the announced skin id `1_10_51` and MODEL_FIRMWARE `0`, and clamp every value to the ranges in 5.2 before sending; the device's behaviour on out-of-range values is unknown.
+
+## 11. Verified on hardware (Sinbosen D4-3500, fw 3.9.3 build 51023, 2026-12-21)
+
+Phased test: passive capture → probe → read-only → single writes with read-back → preset store/recall → full setup apply. Every read, write, store and recall was verified by a fresh read-back session. Findings that differ from or add to the sections above:
+
+1. **Announcements** arrive every ~1 s on UDP 255.255.255.255:50774 from source port 1026, exactly the layout of 1.1 (no MK2 marker, MK2 replies anyway). A host firewall must allow UDP 50774 inbound, or discovery falls back to the TCP probe.
+2. **Request size:** a 772-byte request is refused with `DDN` code 2 (n1 = 736, n2 = 767: only 741 bytes taken). Requests above ~740 bytes must not be sent; resending the identical frame only repeats the refusal. dspctl caps requests at 512 bytes.
+3. **Reply budget:** the unit answers about 780 bytes of RSPs per reply. Larger GET batches are answered partially or not at all (20 GETs complete, 24 partial, 36 none). dspctl sends at most 16 GETs per request.
+4. **PEQ reads return the whole band:** a GET of any member of `(5,·,ch,b)` returns type, freq, Q, gain and on.
+5. **Unsolicited RSPs** ride along: e.g. delay/mute/invert of the second input and the link flag `(10,25,1,2)` (channel 1, not 0 as in 5.2), plus (13,37) AMP_READINGS.
+6. **Preset slot names:** a GET of `(9,16,n,0)` is answered as `(9,16,n,100)`: the index carries the preset count. Empty slots are answered once per batch with a value whose first byte is 0, followed by the numbers of further empty slots.
+7. **Connections:** one controller at a time. After a session ends the unit needs ~1 s before it accepts the next connection, and closing without `DDRESETCONNECTIO` makes it unreliable for several seconds. The first reply on a new connection can take ~200 ms; resending before it arrives drops the connection.
+8. **Limiter threshold** values equal the dBu numbers ALLControl displays (Out 1 read back as +3.0 / 300 ms / 5 ms, matching the user's tuning notes).
+9. **Status flags** after recall: 0x7501; 0x200 (preset changed) and transiently 0x10 (DSP not synced) appear after edits and clear on recall.

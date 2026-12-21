@@ -57,6 +57,13 @@ pub(crate) async fn probe(addr: SocketAddr, timeout: Duration) -> Result<Announc
             Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
         }
     };
+    // Release the unit's single control slot cleanly; without this goodbye a
+    // real SBD44 refuses the next connection for seconds (measured).
+    let _ = timeout_at(
+        Instant::now() + Duration::from_millis(200),
+        s.write_all(crate::session::RESET_CONNECTION),
+    )
+    .await;
     let _ = s.shutdown().await;
     res
 }
