@@ -44,6 +44,58 @@ pub struct AppConfig {
     /// Last unit address connected to; prefilled and probed by Scan.
     #[serde(default)]
     pub last_address: Option<String>,
+    /// Every address a unit was reachable at (connected or found by a scan),
+    /// most recent first. Checked at startup and first by Scan.
+    #[serde(default)]
+    pub known_addresses: Vec<String>,
+}
+
+/// How many reachable addresses are remembered.
+pub const KNOWN_ADDRESSES_MAX: usize = 16;
+
+impl AppConfig {
+    /// Remember a reachable address (most recent first). True if it changed.
+    pub fn remember(&mut self, addr: &str) -> bool {
+        if self.known_addresses.first().map(String::as_str) == Some(addr) {
+            return false;
+        }
+        self.known_addresses.retain(|a| a != addr);
+        self.known_addresses.insert(0, addr.to_string());
+        self.known_addresses.truncate(KNOWN_ADDRESSES_MAX);
+        true
+    }
+
+    /// Known addresses to probe: the remembered list, then the last address.
+    pub fn known_hosts(&self) -> Vec<std::net::SocketAddr> {
+        self.known_addresses
+            .iter()
+            .chain(self.last_address.iter())
+            .filter_map(|a| a.parse().ok())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+
+    #[test]
+    fn remember_is_most_recent_first_and_bounded() {
+        let mut c = AppConfig::default();
+        assert!(c.remember("169.254.37.127:50675"));
+        assert!(c.remember("192.168.0.100:50675"));
+        assert!(!c.remember("192.168.0.100:50675"));
+        assert!(c.remember("169.254.37.127:50675"));
+        assert_eq!(
+            c.known_addresses,
+            ["169.254.37.127:50675", "192.168.0.100:50675"]
+        );
+        for i in 0..40 {
+            c.remember(&format!("10.0.0.{i}:50675"));
+        }
+        assert_eq!(c.known_addresses.len(), KNOWN_ADDRESSES_MAX);
+        assert_eq!(c.known_hosts().len(), KNOWN_ADDRESSES_MAX);
+    }
 }
 
 pub fn path() -> PathBuf {

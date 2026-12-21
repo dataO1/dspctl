@@ -50,6 +50,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     );
     if let Some(t) = auto_connect_target() {
         ui::with_app(|a| a.connect_str(t));
+    } else {
+        ui::with_app(|a| a.check_known());
     }
     w.run()
 }

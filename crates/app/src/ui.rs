@@ -2487,19 +2487,29 @@ impl App {
 
     // ---- devices / connection -----------------------------------------------
 
-    fn discover(&mut self) {
-        // Known addresses first (last unit used, hosts the OS already talked
-        // to, the local simulator), then the local network sweeps. Probes
-        // run in parallel, but order decides who goes first.
-        let mut hosts: Vec<SocketAddr> = Vec::new();
-        if let Some(a) = self
-            .cfg
-            .last_address
-            .as_deref()
-            .and_then(|a| a.parse::<SocketAddr>().ok())
-        {
-            hosts.push(a);
+    /// Probe only the remembered addresses (no sweep): run at startup so a
+    /// unit seen before is listed without pressing Scan.
+    pub fn check_known(&mut self) {
+        let hosts = self.cfg.known_hosts();
+        if hosts.is_empty() || self.handle.is_some() {
+            return;
         }
+        self.ui(|u| {
+            u.set_scanning(true);
+            u.set_scan_text(ss("Checking addresses where a unit was reachable before…"));
+        });
+        backend::spawn(
+            async move { dspctl_client::discover(&hosts, Duration::from_millis(1500)).await },
+            |r| with_app(|a| a.on_discovered(r)),
+        );
+    }
+
+    fn discover(&mut self) {
+        // Known addresses first (every address a unit was reachable at,
+        // hosts the OS already talked to, the local simulator), then the
+        // local network sweeps. Probes run in parallel, but order decides
+        // who goes first.
+        let mut hosts: Vec<SocketAddr> = self.cfg.known_hosts();
         hosts.extend(dspctl_client::neighbor_hosts());
         hosts.push(SocketAddr::from((Ipv4Addr::LOCALHOST, CONTROL_PORT)));
         let nets = dspctl_client::local_ipv4_subnets();
@@ -2563,6 +2573,13 @@ impl App {
                     })
                     .collect();
                 let t = format!("{} unit(s) found.", rows.len());
+                let mut changed = false;
+                for d in &list {
+                    changed |= self.cfg.remember(&d.addr.to_string());
+                }
+                if changed {
+                    let _ = self.cfg.save();
+                }
                 self.discovered = list;
                 (rows, t)
             }
@@ -2637,8 +2654,12 @@ impl App {
                     };
                 }
                 let addr = h.addr().to_string();
+                let mut changed = self.cfg.remember(&addr);
                 if self.cfg.last_address.as_deref() != Some(addr.as_str()) {
                     self.cfg.last_address = Some(addr.clone());
+                    changed = true;
+                }
+                if changed {
                     let _ = self.cfg.save();
                 }
                 self.ui(|u| u.set_last_address(ss(addr.trim_end_matches(":50675"))));
