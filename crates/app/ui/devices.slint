@@ -6,7 +6,7 @@ export component DevicesPage inherits Rectangle {
     sv1 := ScrollView {
         content-width: sv1.visible-width;
         VerticalLayout {
-            width: sv1.visible-width;
+            width: min(sv1.visible-width, 1300px);
             padding: Theme.compact ? 10px : 16px;
             spacing: 12px;
             alignment: start;

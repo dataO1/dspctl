@@ -647,6 +647,15 @@ async fn main() -> Result<()> {
                             f(&m.gr_out),
                             m.temperature.map(|t| t.to_string()).unwrap_or("-".into())
                         );
+                        if !m.out_voltage.is_empty() {
+                            let va: Vec<String> = m
+                                .out_voltage
+                                .iter()
+                                .zip(&m.out_current)
+                                .map(|(v, i)| format!("{v:.1}V/{i:.1}A"))
+                                .collect();
+                            print!("| amp {}   ", va.join(" "));
+                        }
                         use std::io::Write;
                         std::io::stdout().flush().ok();
                     }

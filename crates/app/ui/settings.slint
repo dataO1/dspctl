@@ -1,17 +1,40 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui } from "globals.slint";
-import { Btn, Card, SectionTitle } from "widgets.slint";
+import { Btn, Card, SectionTitle, ParamRow } from "widgets.slint";
 
 export component SettingsPage inherits Rectangle {
     sv1 := ScrollView {
         content-width: sv1.visible-width;
         VerticalLayout {
-            width: sv1.visible-width;
+            width: min(sv1.visible-width, 1300px);
             padding: Theme.compact ? 10px : 16px;
             spacing: 12px;
             alignment: start;
             SectionTitle {
                 text: "Settings";
+            }
+            Card {
+                title: "AMPLIFIER";
+                Text {
+                    text: "The unit does not report its amplifier gain. Enter the voltage gain from the amplifier's data sheet and the speaker load per output; dspctl then shows output limiter and compressor thresholds as speaker voltage and power. Thresholds are read as dBu (0 dBu = 0.775 V).";
+                    color: Theme.dim;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+                ParamRow {
+                    pv: Ui.amp-gain-pv;
+                    label-width: Theme.compact ? 120px : 200px;
+                }
+                for p in Ui.load-pvs: ParamRow {
+                    pv: p;
+                    label-width: Theme.compact ? 120px : 200px;
+                }
+                Text {
+                    text: Ui.amp-cfg-text;
+                    color: Theme.dim;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
             }
             Card {
                 title: "READ-ONLY MODE";

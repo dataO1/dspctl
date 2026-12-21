@@ -1,7 +1,12 @@
 // Shared types, theme, state and callbacks between Rust and the UI.
 
 export global Theme {
+    // Breakpoints: compact = phone (< 800 px window), wide = >= 1400 px of
+    // content next to the sidebar, medium otherwise.
     in-out property <bool> compact: false;
+    in-out property <bool> wide: false;
+    // Enough content width to put the PEQ table and a side column next to each other.
+    in-out property <bool> two-col: false;
     out property <color> bg: #0c0e12;
     out property <color> panel: #15181e;
     out property <color> panel2: #1d2129;
@@ -69,6 +74,7 @@ export struct MeterV {
     text: string,
     gr-text: string,
     level: int,
+    live: string,
 }
 
 export struct MixRow {
@@ -146,11 +152,6 @@ export global Api {
     callback connect-row(int);
     callback disconnect();
     // Presets / backup.
-    callback recall-preset(int);
-    callback store-preset(int);
-    callback save-backup();
-    callback refresh-backups();
-    callback load-backup(int);
     // Device.
     callback standby(bool);
     callback locate();
@@ -160,6 +161,12 @@ export global Api {
     callback set-read-only(bool);
     callback set-meter-rate(int);
     // Dialogs.
+    callback recall-selected();
+    callback store-dialog();
+    callback store-commit(string);
+    callback save-file();
+    callback load-file();
+    callback mixer-preset(int);
     callback confirm-ok();
     callback confirm-cancel();
 }
@@ -211,6 +218,21 @@ export global Ui {
     in-out property <PV> copy-pv;
     in-out property <string> dyn-summary;
     in-out property <bool> dyn-open: false;
+    // Channel editor section: 0 EQ, 1 Dynamics.
+    in-out property <int> ch-section: 0;
+    in-out property <MeterV> ch-meter;
+    in-out property <string> live-text;
+    in-out property <string> amp-info;
+    // Presets (Overview) and the store dialog.
+    in-out property <PV> preset-pv;
+    in-out property <PV> store-slot-pv;
+    in-out property <string> store-name;
+    in-out property <string> store-warn;
+    in-out property <bool> store-open: false;
+    // Settings: amplifier.
+    in-out property <PV> amp-gain-pv;
+    in-out property <[PV]> load-pvs;
+    in-out property <string> amp-cfg-text;
     in-out property <int> dyn-band: 0;
     in-out property <[PV]> ch-hpf;
     in-out property <[PV]> ch-lpf;

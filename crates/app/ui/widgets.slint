@@ -772,3 +772,254 @@ export component ConfirmDialog inherits Backdrop {
         }
     }
 }
+
+/// Vertical gain fader (console strips): relative vertical drag, shift =
+/// fine, double-click = 0 dB, tap the readout to type.
+export component VFader inherits Rectangle {
+    in property <PV> pv;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    property <bool> dragging: false;
+    property <bool> fine: false;
+    property <float> start-frac: 0;
+    property <length> ty: 8px;
+    property <length> th: root.height - 44px;
+    property <float> f: root.pv.known ? clamp(root.pv.frac, 0, 1) : 0;
+    width: 52px;
+    opacity: root.pv.enabled ? 1.0 : 0.4;
+    // track
+    Rectangle {
+        x: 30px;
+        y: root.ty;
+        width: 6px;
+        height: root.th;
+        border-radius: 3px;
+        background: #07090c;
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+    Rectangle {
+        x: 30px;
+        y: root.ty + root.th * (1 - root.f);
+        width: 6px;
+        height: root.th * root.f;
+        border-radius: 3px;
+        background: Theme.accent.with-alpha(0.55);
+    }
+    for t in [12, 6, 0, -6, -12, -24, -48]: Rectangle {
+        visible: t >= root.pv.min - 0.01 && t <= root.pv.max + 0.01;
+        x: 24px;
+        y: root.ty + root.th * (1 - (t - root.pv.min) / max(0.001, root.pv.max - root.pv.min));
+        width: 4px;
+        height: 1px;
+        background: t == 0 ? Theme.text : Theme.dim;
+    }
+    for t in [12, 6, 0, -6, -12, -24, -48]: Text {
+        visible: t >= root.pv.min - 0.01 && t <= root.pv.max + 0.01;
+        x: 0px;
+        y: root.ty + root.th * (1 - (t - root.pv.min) / max(0.001, root.pv.max - root.pv.min)) - 6px;
+        width: 22px;
+        text: t > 0 ? "+" + t : t == -48 ? "off" : t;
+        color: Theme.dim;
+        font-size: 9px;
+        horizontal-alignment: right;
+    }
+    Rectangle {
+        x: 22px;
+        y: root.ty + root.th * (1 - root.f) - 8px;
+        width: 22px;
+        height: 16px;
+        border-radius: 3px;
+        visible: root.pv.known;
+        background: root.dragging ? #ffffff : #d6dbe3;
+        border-width: 1px;
+        border-color: #00000080;
+        Rectangle {
+            y: parent.height / 2;
+            height: 1px;
+            background: #00000090;
+        }
+    }
+    TouchArea {
+        y: 0;
+        height: root.ty + root.th + 8px;
+        enabled: root.editable;
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dragging = false;
+                root.start-frac = root.pv.frac;
+                root.fine = e.modifiers.shift;
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if (!root.dragging && abs(self.mouse-y - self.pressed-y) > 5px) {
+                root.dragging = true;
+            }
+            if (root.dragging) {
+                Api.set-frac(root.pv.id, clamp(root.start-frac + (self.pressed-y - self.mouse-y) / (root.fine ? root.th * 8 : root.th), 0, 1), root.fine);
+            }
+        }
+        double-clicked => {
+            Api.reset(root.pv.id);
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: root.height - 28px;
+        width: root.width;
+        height: 26px;
+        border-radius: 5px;
+        background: Theme.field;
+        border-width: 1px;
+        border-color: rta.has-hover && root.editable ? Theme.dim : Theme.border;
+        Text {
+            text: root.pv.known ? root.pv.text : "—";
+            color: Theme.text;
+            font-size: Theme.small;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        rta := TouchArea {
+            enabled: root.editable;
+            mouse-cursor: pointer;
+            clicked => {
+                Ui.activate(root.pv);
+            }
+        }
+    }
+}
+
+/// Vertical level meter: VU from the bottom (-48..+12 dB), gain
+/// reduction from the top (orange).
+export component VMeter inherits Rectangle {
+    in property <MeterV> m;
+    width: 18px;
+    Rectangle {
+        x: 0;
+        width: 10px;
+        border-radius: 2px;
+        background: #07090c;
+        clip: true;
+        Rectangle {
+            y: parent.height * (1 - clamp(root.m.vu, 0, 1));
+            height: parent.height * clamp(root.m.vu, 0, 1);
+            background: root.m.level == 2 ? Theme.danger : root.m.level == 1 ? Theme.warn : Theme.ok;
+        }
+        Rectangle {
+            y: parent.height * 0.2;
+            height: 1px;
+            background: #ffffff70;
+        }
+    }
+    Rectangle {
+        x: 12px;
+        width: 6px;
+        border-radius: 2px;
+        background: #07090c;
+        clip: true;
+        Rectangle {
+            y: 0;
+            height: parent.height * clamp(root.m.gr, 0, 1);
+            background: Theme.orange;
+        }
+    }
+}
+
+/// Store preset: slot (defaults to the current preset) + name.
+export component StoreDialog inherits Backdrop {
+    FocusScope {
+        init => {
+            self.focus();
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                Ui.store-open = false;
+                return accept;
+            }
+            return reject;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 460px);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Store preset";
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            width: 50px;
+                            text: "Slot";
+                            color: Theme.dim;
+                            font-size: Theme.font;
+                            vertical-alignment: center;
+                        }
+                        Combo {
+                            pv: Ui.store-slot-pv;
+                            min-w: 220px;
+                            max-w: 340px;
+                        }
+                        Rectangle { }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            width: 50px;
+                            text: "Name";
+                            color: Theme.dim;
+                            font-size: Theme.font;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            text <=> Ui.store-name;
+                            min-height: Theme.touch;
+                            font-size: Theme.font;
+                            placeholder-text: "up to 16 characters";
+                        }
+                    }
+                    if Ui.store-warn != "": Text {
+                        text: Ui.store-warn;
+                        color: Theme.warn;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Btn {
+                            text: "Cancel";
+                            clicked => {
+                                Ui.store-open = false;
+                            }
+                        }
+                        Btn {
+                            text: "Store";
+                            primary: true;
+                            clicked => {
+                                Ui.store-open = false;
+                                Api.store-commit(Ui.store-name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

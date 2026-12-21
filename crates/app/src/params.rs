@@ -105,6 +105,7 @@ pub fn snap(def: &ParamDef, raw: f64) -> i64 {
     };
     let v = match unit {
         Unit::Hz => sig3(raw),
+        Unit::Db if def.struct_id == StructId::MIXER => (raw / 50.0).round() * 50.0,
         Unit::Db if scale >= 100.0 => (raw / 10.0).round() * 10.0,
         Unit::Ms if scale >= 1000.0 => (raw / 10.0).round() * 10.0,
         Unit::Ms => sig3(raw),

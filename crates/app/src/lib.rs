@@ -4,6 +4,7 @@ slint::include_modules!();
 
 pub mod backend;
 pub mod backup;
+pub mod config;
 pub mod curves;
 pub mod params;
 pub mod ui;

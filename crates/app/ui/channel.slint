@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Api, Ui, PV, PVGroup, BandRow } from "globals.slint";
-import { Btn, Card, Badge, SectionTitle, ParamRow, PCtl, Field, ToggleSwitch, NumberField, Combo, Fader, TextField, Backdrop } from "widgets.slint";
+import { Theme, Api, Ui, PV, PVGroup, BandRow, MeterV } from "globals.slint";
+import { Btn, Card, Badge, SectionTitle, ParamRow, PCtl, Field, ToggleSwitch, NumberField, Combo, Fader, TextField, Backdrop, Meter } from "widgets.slint";
 
 component EqGraph inherits Rectangle {
     background: #090b0e;
@@ -131,10 +131,10 @@ component EqGraph inherits Rectangle {
 global Cols {
     out property <length> num: Theme.compact ? 20px : 28px;
     out property <length> on: Theme.compact ? 48px : 52px;
-    out property <length> type: Theme.compact ? 80px : 150px;
-    out property <length> freq: Theme.compact ? 68px : 104px;
-    out property <length> q: Theme.compact ? 50px : 84px;
-    out property <length> gain: Theme.compact ? 60px : 96px;
+    out property <length> type: Theme.compact ? 80px : Theme.wide ? 180px : 150px;
+    out property <length> freq: Theme.compact ? 68px : Theme.wide ? 130px : 104px;
+    out property <length> q: Theme.compact ? 50px : Theme.wide ? 110px : 84px;
+    out property <length> gain: Theme.compact ? 60px : Theme.wide ? 120px : 96px;
     out property <length> gap: Theme.compact ? 2px : 6px;
 }
 
@@ -242,9 +242,10 @@ component Labeled inherits HorizontalLayout {
     @children
 }
 
-// Name, source, gain, mute, polarity / delay, alignment, link, copy.
+// Compact channel header shown on both sections: name, source, gain,
+// mute, polarity, delay, alignment, link, copy.
 component ChannelHeader inherits Card {
-    if !Theme.compact: HorizontalLayout {
+    if Theme.wide: HorizontalLayout {
         spacing: 14px;
         Labeled {
             text: "Name";
@@ -274,16 +275,73 @@ component ChannelHeader inherits Card {
                 on-color: Theme.danger;
             }
         }
+        ToggleSwitch {
+            pv: Ui.ch-invert;
+            glyph: "Ø";
+            on-color: Theme.orange;
+        }
         Labeled {
-            text: "Polarity";
-            ToggleSwitch {
-                pv: Ui.ch-invert;
-                glyph: "Ø";
-                on-color: Theme.orange;
+            text: Ui.ch-delay.label;
+            PCtl {
+                pv: Ui.ch-delay;
             }
         }
+        if Ui.ch-output: Labeled {
+            text: "Align";
+            PCtl {
+                pv: Ui.ch-align;
+            }
+        }
+        Labeled {
+            text: "Link";
+            ToggleSwitch {
+                pv: Ui.ch-link;
+            }
+        }
+        Combo {
+            pv: Ui.copy-pv;
+            min-w: 120px;
+        }
     }
-    if !Theme.compact: HorizontalLayout {
+    if !Theme.wide && !Theme.compact: HorizontalLayout {
+        spacing: 14px;
+        Labeled {
+            text: "Name";
+            TextField {
+                pv: Ui.ch-name;
+                width: 150px;
+            }
+        }
+        if !Ui.ch-output: Labeled {
+            text: "Source";
+            Combo {
+                pv: Ui.ch-source;
+            }
+        }
+        Labeled {
+            text: "Mute";
+            ToggleSwitch {
+                pv: Ui.ch-mute;
+                on-color: Theme.danger;
+            }
+        }
+        ToggleSwitch {
+            pv: Ui.ch-invert;
+            glyph: "Ø";
+            on-color: Theme.orange;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+    if !Theme.wide && !Theme.compact: Labeled {
+        text: "Gain";
+        Fader {
+            pv: Ui.ch-gain;
+            horizontal-stretch: 1;
+        }
+    }
+    if !Theme.wide && !Theme.compact: HorizontalLayout {
         spacing: 14px;
         Labeled {
             text: Ui.ch-delay.label;
@@ -292,7 +350,7 @@ component ChannelHeader inherits Card {
             }
         }
         if Ui.ch-output: Labeled {
-            text: "Alignment";
+            text: "Align";
             PCtl {
                 pv: Ui.ch-align;
             }
@@ -300,8 +358,8 @@ component ChannelHeader inherits Card {
         Rectangle {
             horizontal-stretch: 1;
         }
-        if Ui.link-text != "": Labeled {
-            text: "Link pair";
+        Labeled {
+            text: "Link";
             ToggleSwitch {
                 pv: Ui.ch-link;
             }
@@ -418,14 +476,62 @@ component XoverCard inherits Card {
     }
 }
 
+// The selected PEQ band with full-size controls (wide layout).
+component SelBandCard inherits Card {
+    title: Ui.sel-band-title;
+    property <BandRow> b: Ui.bands[Ui.sel-band];
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        Field {
+            pv: root.b.on;
+            label: "On";
+        }
+        Field {
+            pv: root.b.type;
+            label: "Type";
+        }
+        Field {
+            pv: root.b.freq;
+            label: "Frequency";
+        }
+        Field {
+            pv: root.b.q;
+            label: "Q";
+        }
+        Field {
+            pv: root.b.gain;
+            label: "Gain";
+        }
+    }
+    Text {
+        text: Ui.sel-band-hint;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
 component LimiterCard inherits Card {
-    title: "LIMITER";
+    title: "LIMITER (peak)";
     HorizontalLayout {
         spacing: 10px;
         alignment: start;
-        for p in Ui.ch-limiter: Field {
-            pv: p;
-            num-width: Theme.compact ? 96px : 92px;
+        Field {
+            pv: Ui.ch-limiter[0];
+            num-width: 100px;
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Field {
+            pv: Ui.ch-limiter[1];
+            num-width: 96px;
+        }
+        Field {
+            pv: Ui.ch-limiter[2];
+            num-width: 96px;
         }
     }
     if Ui.limiter-note != "": Text {
@@ -434,26 +540,65 @@ component LimiterCard inherits Card {
         font-size: Theme.small;
         wrap: word-wrap;
     }
-}
-
-component DynamicsCard inherits Card {
-    title: "DYNAMICS";
     Text {
-        text: Ui.dyn-summary;
-        color: Theme.text;
+        text: Ui.amp-info;
+        color: Theme.dim;
         font-size: Theme.small;
         wrap: word-wrap;
     }
+    if Ui.live-text != "": Text {
+        text: Ui.live-text;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+component CompCard inherits Card {
+    title: "COMPRESSOR (full band, RMS)";
     HorizontalLayout {
+        spacing: 10px;
         alignment: start;
-        Btn {
-            text: "Dynamics…";
-            primary: true;
-            clicked => {
-                Ui.dyn-band = 0;
-                Ui.dyn-open = true;
-            }
+        Field {
+            pv: Ui.ch-comp[0];
+            num-width: 96px;
         }
+        Field {
+            pv: Ui.ch-comp[1];
+            combo-min: 96px;
+            combo-max: 120px;
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Field {
+            pv: Ui.ch-comp[2];
+            num-width: 96px;
+        }
+        Field {
+            pv: Ui.ch-comp[3];
+            num-width: 96px;
+        }
+    }
+    Text {
+        text: "Attack is shared with the limiter.";
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+component GrCard inherits Card {
+    title: "LEVEL / GAIN REDUCTION";
+    Meter {
+        m: Ui.ch-meter;
+    }
+    Text {
+        text: "Green: level (−48…+12 dB). Orange: gain reduction (0…24 dB).";
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
     }
 }
 
@@ -483,139 +628,118 @@ component BlcColumn inherits VerticalLayout {
     }
 }
 
-// Compressor + band-limited compressors (modal).
-export component DynamicsDialog inherits Backdrop {
-    TouchArea {
-        clicked => {
-            Ui.dyn-open = false;
+component BlcCard inherits Card {
+    title: "BAND-LIMITED COMPRESSORS";
+    if !Theme.compact: HorizontalLayout {
+        spacing: 16px;
+        for g in Ui.ch-blc: BlcColumn {
+            g: g;
+            horizontal-stretch: 1;
+            min-width: 200px;
         }
     }
-    fs := FocusScope {
-        init => {
-            self.focus();
-        }
-        key-pressed(e) => {
-            if (e.text == Key.Escape) {
-                Ui.dyn-open = false;
-                return accept;
+    if Theme.compact: HorizontalLayout {
+        spacing: 4px;
+        for g[i] in Ui.ch-blc: Btn {
+            text: "B" + (i + 1);
+            active: i == Ui.dyn-band;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.dyn-band = i;
             }
-            return reject;
         }
     }
-    panel := Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: Theme.compact ? 8px : 30px;
-        width: min(parent.width - (Theme.compact ? 12px : 60px), 1100px);
-        height: parent.height - (Theme.compact ? 16px : 60px);
-        background: Theme.panel;
-        border-radius: 10px;
-        border-width: 1px;
-        border-color: Theme.border;
-        TouchArea { }
+    if Theme.compact: BlcColumn {
+        g: Ui.ch-blc[Ui.dyn-band];
+    }
+    Text {
+        text: "Threshold +24 dB = band compressor inactive. " + Ui.amp-info;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+component EqSection inherits VerticalLayout {
+    spacing: 10px;
+    EqGraph {
+        height: Theme.compact ? 220px : Theme.wide ? 420px : 300px;
+    }
+    Text {
+        text: Ui.sel-band-title + (Ui.sel-band-hint != "" ? "  ·  " + Ui.sel-band-hint : "") + (Theme.compact ? "" : "   (drag handles: freq ↔ gain ↕; wheel on a handle = Q)");
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    if Theme.two-col: HorizontalLayout {
+        spacing: 10px;
+        alignment: stretch;
+        Card {
+            title: "PARAMETRIC EQ";
+            horizontal-stretch: 0;
+            BandTable { }
+        }
         VerticalLayout {
-            padding: Theme.compact ? 10px : 16px;
             spacing: 10px;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: "Dynamics · " + Ui.ch-title;
-                    color: Theme.text;
-                    font-size: Theme.title;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Btn {
-                    text: "✕";
-                    clicked => {
-                        Ui.dyn-open = false;
-                    }
-                }
+            alignment: start;
+            horizontal-stretch: 1;
+            SelBandCard { }
+            XoverCard { }
+        }
+    }
+    if !Theme.two-col && !Theme.compact: VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Card {
+                title: "PARAMETRIC EQ";
+                horizontal-stretch: 0;
+                BandTable { }
             }
-            dsv := ScrollView {
-                content-width: dsv.visible-width;
-                VerticalLayout {
-                    width: dsv.visible-width;
-                    spacing: 12px;
-                    alignment: start;
-                    Card {
-                        title: "COMPRESSOR (full band)";
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Field {
-                                pv: Ui.ch-comp[0];
-                                num-width: 96px;
-                            }
-                            Field {
-                                pv: Ui.ch-comp[1];
-                                combo-min: 96px;
-                                combo-max: 120px;
-                            }
-                            if !Theme.compact: Field {
-                                pv: Ui.ch-comp[2];
-                                num-width: 96px;
-                            }
-                            if !Theme.compact: Field {
-                                pv: Ui.ch-comp[3];
-                                num-width: 96px;
-                            }
-                        }
-                        if Theme.compact: HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Field {
-                                pv: Ui.ch-comp[2];
-                                num-width: 96px;
-                            }
-                            Field {
-                                pv: Ui.ch-comp[3];
-                                num-width: 96px;
-                            }
-                        }
-                        Text {
-                            text: "Attack is shared with the limiter: set it in the Limiter card.";
-                            color: Theme.dim;
-                            font-size: Theme.small;
-                            wrap: word-wrap;
-                        }
-                    }
-                    Card {
-                        title: "BAND-LIMITED COMPRESSORS";
-                        if !Theme.compact: HorizontalLayout {
-                            spacing: 16px;
-                            alignment: start;
-                            for g in Ui.ch-blc: BlcColumn {
-                                g: g;
-                                width: 200px;
-                            }
-                        }
-                        if Theme.compact: HorizontalLayout {
-                            spacing: 4px;
-                            for g[i] in Ui.ch-blc: Btn {
-                                text: "B" + (i + 1);
-                                active: i == Ui.dyn-band;
-                                horizontal-stretch: 1;
-                                clicked => {
-                                    Ui.dyn-band = i;
-                                }
-                            }
-                        }
-                        if Theme.compact: BlcColumn {
-                            g: Ui.ch-blc[Ui.dyn-band];
-                        }
-                        Text {
-                            text: "Threshold +24 dB = band compressor inactive.";
-                            color: Theme.dim;
-                            font-size: Theme.small;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            XoverCard { }
+            SelBandCard {
+                horizontal-stretch: 1;
             }
         }
     }
+    if Theme.compact: VerticalLayout {
+        spacing: 10px;
+        Card {
+            title: "PARAMETRIC EQ";
+            BandTable { }
+        }
+        XoverCard { }
+    }
+}
+
+component DynSection inherits VerticalLayout {
+    spacing: 10px;
+    if !Theme.compact: HorizontalLayout {
+        spacing: 10px;
+        LimiterCard {
+            horizontal-stretch: 1;
+        }
+        CompCard {
+            horizontal-stretch: 1;
+        }
+        GrCard {
+            horizontal-stretch: 1;
+        }
+    }
+    if Theme.compact: VerticalLayout {
+        spacing: 10px;
+        GrCard { }
+        LimiterCard { }
+        CompCard { }
+    }
+    BlcCard { }
 }
 
 export component ChannelPage inherits Rectangle {
@@ -625,7 +749,7 @@ export component ChannelPage inherits Rectangle {
             width: sv.visible-width;
             alignment: center;
             VerticalLayout {
-                width: min(sv.visible-width - (Theme.compact ? 20px : 32px), 1500px);
+                width: min(sv.visible-width - (Theme.compact ? 20px : 32px), 1900px);
                 padding-top: Theme.compact ? 10px : 16px;
                 padding-bottom: 16px;
                 spacing: 10px;
@@ -665,42 +789,34 @@ export component ChannelPage inherits Rectangle {
                         }
                     }
                 }
-                SectionTitle {
-                    text: Ui.ch-title;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle {
+                        text: Ui.ch-title;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        text: "EQ";
+                        active: Ui.ch-section == 0;
+                        width: Theme.compact ? 80px : 110px;
+                        clicked => {
+                            Ui.ch-section = 0;
+                        }
+                    }
+                    Btn {
+                        text: "Dynamics";
+                        active: Ui.ch-section == 1;
+                        width: Theme.compact ? 100px : 130px;
+                        clicked => {
+                            Ui.ch-section = 1;
+                        }
+                    }
                 }
                 ChannelHeader { }
-                EqGraph {
-                    height: Theme.compact ? 220px : 300px;
-                }
-                Text {
-                    text: Ui.sel-band-title + (Ui.sel-band-hint != "" ? "  ·  " + Ui.sel-band-hint : "") + (Theme.compact ? "" : "   (drag handles: freq ↔ gain ↕; wheel on a handle = Q)");
-                    color: Theme.dim;
-                    font-size: Theme.small;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    Card {
-                        title: "PARAMETRIC EQ";
-                        BandTable { }
-                    }
-                }
-                if !Theme.compact: HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    XoverCard { }
-                    LimiterCard { }
-                    DynamicsCard {
-                        width: 340px;
-                    }
-                }
-                if Theme.compact: VerticalLayout {
-                    spacing: 10px;
-                    XoverCard { }
-                    LimiterCard { }
-                    DynamicsCard { }
-                }
+                if Ui.ch-section == 0: EqSection { }
+                if Ui.ch-section == 1: DynSection { }
             }
         }
     }

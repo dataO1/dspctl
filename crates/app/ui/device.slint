@@ -32,7 +32,7 @@ export component DevicePage inherits Rectangle {
     sv1 := ScrollView {
         content-width: sv1.visible-width;
         VerticalLayout {
-            width: sv1.visible-width;
+            width: min(sv1.visible-width, 1300px);
             padding: Theme.compact ? 10px : 16px;
             spacing: 12px;
             alignment: start;
@@ -96,6 +96,9 @@ export component DevicePage inherits Rectangle {
                 }
                 ParamRow {
                     pv: Ui.standby-delay-pv;
+                }
+                ParamRow {
+                    pv: Ui.startup-pv;
                 }
             }
             Card {

@@ -1217,6 +1217,11 @@ impl Session {
                     opcode::VU_DATA_OUT => st.meters.vu_out = i8s(&f.data),
                     opcode::GR_DATA_IN => st.meters.gr_in = i8s(&f.data),
                     opcode::GR_DATA_OUT => st.meters.gr_out = i8s(&f.data),
+                    opcode::VU_DATA_READING => {
+                        let (v, i) = crate::state::amp_readings(&f.data);
+                        st.meters.out_voltage = v;
+                        st.meters.out_current = i;
+                    }
                     opcode::ADC => {
                         // docs/protocol.md 4.3: adc >= 24, t = adc - 24; t < 16 are unit sensors.
                         if let [adc, hi, lo, ..] = f.data[..]

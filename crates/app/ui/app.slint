@@ -1,9 +1,8 @@
 import { Theme, Api, Ui } from "globals.slint";
-import { Btn, Badge, Placeholder, EntryDialog, PickDialog, ConfirmDialog } from "widgets.slint";
+import { Btn, Badge, Placeholder, EntryDialog, PickDialog, ConfirmDialog, StoreDialog } from "widgets.slint";
 import { DevicesPage } from "devices.slint";
 import { OverviewPage } from "overview.slint";
-import { ChannelPage, DynamicsDialog } from "channel.slint";
-import { PresetsPage } from "presets.slint";
+import { ChannelPage } from "channel.slint";
 import { DevicePage } from "device.slint";
 import { SettingsPage } from "settings.slint";
 
@@ -49,10 +48,9 @@ component Pages inherits Rectangle {
     if Ui.page == 0: DevicesPage { }
     if Ui.page == 1 && Ui.connected: OverviewPage { }
     if Ui.page == 2 && Ui.connected: ChannelPage { }
-    if Ui.page == 3 && Ui.connected: PresetsPage { }
     if Ui.page == 4 && Ui.connected: DevicePage { }
     if Ui.page == 5: SettingsPage { }
-    if Ui.page >= 1 && Ui.page <= 4 && !Ui.connected: Placeholder { }
+    if Ui.page >= 1 && Ui.page <= 4 && Ui.page != 3 && !Ui.connected: Placeholder { }
 }
 
 component StatusBar inherits Rectangle {
@@ -98,10 +96,14 @@ export component AppWindow inherits Window {
     background: Theme.bg;
     default-font-size: 13px;
     init => {
-        Theme.compact = self.width < 600px;
+        Theme.compact = self.width < 800px;
+        Theme.wide = self.width - 180px >= 1400px;
+        Theme.two-col = self.width - 180px >= 1150px;
     }
     changed width => {
-        Theme.compact = self.width < 600px;
+        Theme.compact = self.width < 800px;
+        Theme.wide = self.width - 180px >= 1400px;
+        Theme.two-col = self.width - 180px >= 1150px;
     }
     if !Theme.compact: HorizontalLayout {
         Rectangle {
@@ -131,10 +133,6 @@ export component AppWindow inherits Window {
                 NavButton {
                     text: "Channel editor";
                     page: 2;
-                }
-                NavButton {
-                    text: "Presets";
-                    page: 3;
                 }
                 NavButton {
                     text: "Device";
@@ -176,10 +174,6 @@ export component AppWindow inherits Window {
                     page: 2;
                 }
                 NavButton {
-                    text: "Presets";
-                    page: 3;
-                }
-                NavButton {
                     text: "Device";
                     page: 4;
                 }
@@ -214,8 +208,8 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if Ui.dyn-open: DynamicsDialog { }
     if Ui.entry-open: EntryDialog { }
+    if Ui.store-open: StoreDialog { }
     if Ui.pick-open: PickDialog { }
     if Ui.confirm-open: ConfirmDialog { }
 }

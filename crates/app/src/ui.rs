@@ -25,6 +25,7 @@ use slint::{
 
 use crate::backend::{self, Inbox, SharedInbox, lock};
 use crate::backup;
+use crate::config::{self, AppConfig, UnitConfig};
 use crate::curves::{self, Band, Xover};
 use crate::params::{self, Registry};
 use crate::{
@@ -37,6 +38,13 @@ const ID_STARTUP: i32 = -10;
 const ID_PANEL_BASE: i32 = -20;
 const ID_STORE_BASE: i32 = -1000;
 const ID_COPY: i32 = -30;
+const ID_PRESET_SEL: i32 = -40;
+const ID_STORE_SLOT: i32 = -41;
+const ID_LOAD_FILE: i32 = -42;
+const ID_AMP_GAIN: i32 = -50;
+const ID_LOAD_BASE: i32 = -60;
+/// Range of the amplifier voltage gain setting (dB).
+const AMP_GAIN_RANGE: (f64, f64) = (20.0, 50.0);
 /// Ratio presets offered by the ratio picker (typed values also allowed).
 const RATIOS: [f64; 11] = [1.2, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0];
 const PANEL_BITS: [(u32, &str); 3] = [
@@ -165,6 +173,7 @@ struct Models {
     status_flags: Rc<VecModel<Flag>>,
     rights: Rc<VecModel<Flag>>,
     panel_toggles: Rc<VecModel<PV>>,
+    load_pvs: Rc<VecModel<PV>>,
 }
 
 pub struct App {
@@ -197,6 +206,16 @@ pub struct App {
     startup_opts: ModelRc<SharedString>,
     net_pushed: (i64, i64),
     syncing: bool,
+    cfg: AppConfig,
+    unit_cfg: UnitConfig,
+    unit_key: String,
+    preset_sel: u8,
+    last_current: i64,
+    store_slot: u8,
+    slot_names: Vec<String>,
+    slot_opts: ModelRc<SharedString>,
+    /// Last non-off gain per mixer crosspoint, restored when switched on.
+    last_mix: HashMap<Key, i64>,
 }
 
 impl App {
@@ -228,6 +247,7 @@ impl App {
             status_flags: vm(),
             rights: vm(),
             panel_toggles: vm(),
+            load_pvs: vm(),
         };
         let ui = w.global::<Ui>();
         ui.set_discovered(m.discovered.clone().into());
@@ -254,6 +274,7 @@ impl App {
         ui.set_status_flags(m.status_flags.clone().into());
         ui.set_rights(m.rights.clone().into());
         ui.set_panel_toggles(m.panel_toggles.clone().into());
+        ui.set_load_pvs(m.load_pvs.clone().into());
 
         let backup_dir = backup::default_dir();
         ui.set_backup_dir(ss(backup_dir.display().to_string()));
@@ -288,6 +309,15 @@ impl App {
             startup_opts: empty_options(),
             net_pushed: (-1, -1),
             syncing: false,
+            cfg: AppConfig::load(),
+            unit_cfg: UnitConfig::default(),
+            unit_key: "default".into(),
+            preset_sel: 1,
+            last_current: -1,
+            store_slot: 1,
+            slot_names: Vec::new(),
+            slot_opts: empty_options(),
+            last_mix: HashMap::new(),
         };
         let app = Rc::new(RefCell::new(app));
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -320,11 +350,6 @@ impl App {
         api.on_connect_addr(|s| with_app(|a| a.connect_str(s.to_string())));
         api.on_connect_row(|i| with_app(|a| a.connect_row(i)));
         api.on_disconnect(|| with_app(|a| a.disconnect(true)));
-        api.on_recall_preset(|n| with_app(|a| a.recall_ask(n)));
-        api.on_store_preset(|n| with_app(|a| a.store_ask(n)));
-        api.on_save_backup(|| with_app(|a| a.save_backup()));
-        api.on_refresh_backups(|| with_app(|a| a.refresh_backups()));
-        api.on_load_backup(|i| with_app(|a| a.load_backup_ask(i)));
         api.on_standby(|on| with_app(|a| a.standby(on)));
         api.on_locate(|| with_app(|a| a.locate()));
         api.on_login(|pw| with_app(|a| a.login(pw.to_string())));
@@ -341,6 +366,22 @@ impl App {
                 with_app(act);
             }
         });
+        api.on_recall_selected(|| {
+            with_app(|a| {
+                let n = i32::from(a.preset_sel);
+                a.recall_ask(n)
+            })
+        });
+        api.on_store_dialog(|| with_app(|a| a.store_dialog()));
+        api.on_store_commit(|name| {
+            with_app(|a| {
+                let n = a.store_slot;
+                a.store_named(n, name.to_string())
+            })
+        });
+        api.on_save_file(|| with_app(|a| a.save_file()));
+        api.on_load_file(|| with_app(|a| a.load_file()));
+        api.on_mixer_preset(|i| with_app(|a| a.mixer_preset_ask(i)));
         api.on_confirm_cancel(|| with_app(|a| a.pending = None));
     }
 
@@ -720,7 +761,61 @@ impl App {
         }
     }
 
+    fn refresh_settings(&mut self) {
+        let g = self.unit_cfg.amp_gain_db;
+        let amp = PV {
+            id: ID_AMP_GAIN,
+            label: ss("Amplifier voltage gain"),
+            kind: 0,
+            widget: 0,
+            value: g as f32,
+            min: AMP_GAIN_RANGE.0 as f32,
+            max: AMP_GAIN_RANGE.1 as f32,
+            frac: ((g - AMP_GAIN_RANGE.0) / (AMP_GAIN_RANGE.1 - AMP_GAIN_RANGE.0)) as f32,
+            text: ss(format!("{g:.1} dB")),
+            sub: ss(format!("≈ ×{:.0} in voltage", 10f64.powf(g / 20.0))),
+            enabled: true,
+            known: true,
+            options: empty_options(),
+            ..Default::default()
+        };
+        let load_opts = options_model(&[(4, "4 Ω"), (8, "8 Ω"), (16, "16 Ω")]);
+        let loads: Vec<PV> = (0..self.model().outputs as usize)
+            .map(|o| {
+                let l = self.unit_cfg.load_of(o);
+                PV {
+                    id: ID_LOAD_BASE - o as i32,
+                    label: ss(format!("Out {} load", o + 1)),
+                    kind: 2,
+                    widget: 2,
+                    value: config::LOADS
+                        .iter()
+                        .position(|&x| x == l)
+                        .map(|i| i as f32)
+                        .unwrap_or(-1.0),
+                    text: ss(format!("{l} Ω")),
+                    options: load_opts.clone(),
+                    enabled: true,
+                    known: true,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        sync(&self.m.load_pvs, loads);
+        let who = if self.handle.is_some() {
+            format!("for unit {}", self.unit_key)
+        } else {
+            "default (no unit connected)".into()
+        };
+        let path = config::path();
+        self.ui(|u| {
+            u.set_amp_gain_pv(amp);
+            u.set_amp_cfg_text(ss(format!("Saved {who} in {}.", path.display())));
+        });
+    }
+
     fn refresh_status(&mut self) {
+        self.refresh_settings();
         let (txt, level) = match (self.handle.is_some(), self.conn) {
             (false, _) => ("Not connected".to_string(), 2),
             (true, ConnectionState::Connected) => ("Connected".into(), 0),
@@ -857,6 +952,13 @@ impl App {
 
     fn refresh_meters(&mut self) {
         let m = &self.meters;
+        let live = |o: usize| -> String {
+            match (m.out_voltage.get(o), m.out_current.get(o)) {
+                (Some(v), Some(a)) => format!("{v:.1} V · {a:.2} A · {:.0} W", v * a),
+                (Some(v), None) => format!("{v:.1} V"),
+                _ => String::new(),
+            }
+        };
         let mk = |vu: Option<&i8>, gr: Option<&i8>, on: bool| -> MeterV {
             if !on {
                 return MeterV {
@@ -886,6 +988,7 @@ impl App {
                 } else {
                     0
                 },
+                live: ss(""),
             }
         };
         let on = self.meter_rate > 0 && self.live();
@@ -894,8 +997,29 @@ impl App {
             .map(|i| mk(m.vu_in.get(i), m.gr_in.get(i), on))
             .collect();
         let outs: Vec<MeterV> = (0..model.outputs as usize)
-            .map(|i| mk(m.vu_out.get(i), m.gr_out.get(i), on))
+            .map(|i| MeterV {
+                live: ss(live(i)),
+                ..mk(m.vu_out.get(i), m.gr_out.get(i), on)
+            })
             .collect();
+        let ch = self.channel_at(self.sel_ch);
+        let (ch_meter, live_text) = if ch >= OUTPUT_BASE {
+            let o = (ch - OUTPUT_BASE) as usize;
+            let l = live(o);
+            (
+                outs.get(o).cloned().unwrap_or_default(),
+                if l.is_empty() {
+                    "Measured output voltage/current: not reported by this unit (measured gain unavailable).".to_string()
+                } else {
+                    format!("Live output: {l}")
+                },
+            )
+        } else {
+            (
+                ins.get(ch as usize).cloned().unwrap_or_default(),
+                String::new(),
+            )
+        };
         sync(&self.m.meters_in, ins);
         sync(&self.m.meters_out, outs);
         let (t, lvl) = match m.temperature {
@@ -912,6 +1036,8 @@ impl App {
             None => ("— °C".into(), 0),
         };
         self.ui(|u| {
+            u.set_ch_meter(ch_meter);
+            u.set_live_text(ss(&live_text));
             u.set_temperature(ss(&t));
             u.set_temp_level(lvl);
         });
@@ -994,14 +1120,29 @@ impl App {
                 self.pv(k(&model::LPF_ON, 0), Some("On")),
             ],
         );
-        sync(
-            &self.m.ch_limiter,
-            vec![
-                self.pv(k(&model::LIM_THRESHOLD_IN, 0), Some("Threshold")),
-                self.pv(k(&model::LIM_ATTACK, 0), Some("Attack")),
-                self.pv(k(&model::LIM_RELEASE, 0), Some("Release")),
-            ],
-        );
+        let mut lim = vec![
+            self.pv(k(&model::LIM_THRESHOLD_IN, 0), Some("Threshold")),
+            self.pv(k(&model::LIM_ATTACK, 0), Some("Attack")),
+            self.pv(k(&model::LIM_RELEASE, 0), Some("Release")),
+        ];
+        if out {
+            let o = (ch - OUTPUT_BASE) as usize;
+            let (g, z) = (self.unit_cfg.amp_gain_db, self.unit_cfg.load_of(o));
+            if let Some(r) = self.int(&k(&model::LIM_THRESHOLD_OUT, 0)) {
+                lim[0].sub = ss(config::limiter_text(r as f64 / 100.0, g, z));
+            }
+        }
+        sync(&self.m.ch_limiter, lim);
+        let amp_info = if out {
+            let o = (ch - OUTPUT_BASE) as usize;
+            format!(
+                "Thresholds are dBu (0 dBu = 0.775 V). Speaker equivalents use the amplifier gain {:.1} dB and {} Ω load set in Settings (this unit does not report its gain).",
+                self.unit_cfg.amp_gain_db,
+                self.unit_cfg.load_of(o)
+            )
+        } else {
+            "Thresholds are dBu (0 dBu = 0.775 V).".to_string()
+        };
         let lim_note = if out {
             "Capped at +12.6 dB (factory amp protection)."
         } else {
@@ -1030,6 +1171,19 @@ impl App {
                 self.pv(k(&model::BLC_ATTACK, ci), Some("Attack")),
                 self.pv(k(&model::BLC_RELEASE, ci), Some("Release")),
             ];
+            let mut ps = ps;
+            if out {
+                let o = (ch - OUTPUT_BASE) as usize;
+                if let Some(r) = self.int(&k(&model::BLC_THRESHOLD, ci))
+                    && r < 2400
+                {
+                    ps[4].sub = ss(config::rms_text(
+                        r as f64 / 100.0,
+                        self.unit_cfg.amp_gain_db,
+                        self.unit_cfg.load_of(o),
+                    ));
+                }
+            }
             let inner = &self.m.blc_inner[n as usize];
             sync(inner, ps);
             groups.push(PVGroup {
@@ -1219,6 +1373,7 @@ impl App {
             u.set_ch_align(align_pv);
             u.set_copy_pv(copy_pv);
             u.set_dyn_summary(ss(&dyn_summary));
+            u.set_amp_info(ss(&amp_info));
             u.set_limiter_note(ss(lim_note));
             u.set_sel_band(sel_band);
             u.set_sel_band_title(ss(&sel_title));
@@ -1318,6 +1473,67 @@ impl App {
             widget: 2,
             ..Default::default()
         };
+        if cur != self.last_current && cur > 0 {
+            self.last_current = cur;
+            self.preset_sel = cur as u8;
+        }
+        let slot_names: Vec<String> = self.startup_names.iter().skip(1).cloned().collect();
+        if slot_names != self.slot_names {
+            self.slot_opts = ModelRc::new(VecModel::from(
+                slot_names.iter().map(ss).collect::<Vec<_>>(),
+            ));
+            self.slot_names = slot_names;
+        }
+        let mk_slot = |id: i32,
+                       label: &str,
+                       n: u8,
+                       names: &[String],
+                       opts: &ModelRc<SharedString>,
+                       enabled: bool| PV {
+            id,
+            label: ss(label),
+            kind: 2,
+            widget: 2,
+            value: f32::from(n) - 1.0,
+            text: ss(names
+                .get(usize::from(n).saturating_sub(1))
+                .cloned()
+                .unwrap_or_default()),
+            options: opts.clone(),
+            enabled,
+            known: !names.is_empty(),
+            ..Default::default()
+        };
+        let live = self.live();
+        let preset_pv = mk_slot(
+            ID_PRESET_SEL,
+            "Preset",
+            self.preset_sel,
+            &self.slot_names,
+            &self.slot_opts,
+            live,
+        );
+        let store_pv = mk_slot(
+            ID_STORE_SLOT,
+            "Slot",
+            self.store_slot,
+            &self.slot_names,
+            &self.slot_opts,
+            live,
+        );
+        let store_warn = {
+            let nm = self.preset_slot_name(self.store_slot);
+            if Self::slot_empty(&nm) {
+                String::new()
+            } else {
+                format!("Slot {} \"{nm}\" will be overwritten.", self.store_slot)
+            }
+        };
+        self.ui(|u| {
+            u.set_preset_pv(preset_pv);
+            u.set_store_slot_pv(store_pv);
+            u.set_store_warn(ss(&store_warn));
+        });
         let info = if ro > 0 {
             format!("Slots 1–{ro} are read-only (factory); storing there needs Developer level.")
         } else {
@@ -1642,7 +1858,33 @@ impl App {
         }
     }
 
+    fn set_amp_gain(&mut self, g: f64) {
+        self.unit_cfg.amp_gain_db =
+            ((g * 10.0).round() / 10.0).clamp(AMP_GAIN_RANGE.0, AMP_GAIN_RANGE.1);
+        self.save_unit_cfg();
+    }
+
+    fn save_unit_cfg(&mut self) {
+        self.cfg
+            .units
+            .insert(self.unit_key.clone(), self.unit_cfg.clone());
+        if let Err(e) = self.cfg.save() {
+            self.toast(
+                format!("Cannot save settings to {}: {e}", config::path().display()),
+                true,
+            );
+        }
+        self.dirty = true;
+    }
+
     fn set_frac(&mut self, id: i32, f: f32, fine: bool) {
+        if id == ID_AMP_GAIN {
+            let _ = fine;
+            self.set_amp_gain(
+                AMP_GAIN_RANGE.0 + f64::from(f) * (AMP_GAIN_RANGE.1 - AMP_GAIN_RANGE.0),
+            );
+            return;
+        }
         let Some(key) = params::decode(id) else {
             return;
         };
@@ -1669,6 +1911,11 @@ impl App {
     }
 
     fn nudge(&mut self, id: i32, dir: i32) {
+        if id == ID_AMP_GAIN {
+            let g = self.unit_cfg.amp_gain_db + if dir > 0 { 0.1 } else { -0.1 };
+            self.set_amp_gain(g);
+            return;
+        }
         let Some(key) = params::decode(id) else {
             return;
         };
@@ -1689,7 +1936,13 @@ impl App {
         };
         let Some(cur) = self.int(&key) else { return };
         if key.struct_id == StructId::MIXER {
-            self.edit(key, if cur > -4800 { -4800 } else { 0 });
+            if cur > -4800 {
+                self.last_mix.insert(key, cur);
+                self.edit(key, -4800);
+            } else {
+                let g = self.last_mix.get(&key).copied().unwrap_or(0);
+                self.edit(key, g);
+            }
         } else {
             self.edit(key, i64::from(cur == 0));
         }
@@ -1713,6 +1966,38 @@ impl App {
         }
         if id == ID_COPY {
             self.copy_channel_ask(idx);
+            return;
+        }
+        if id == ID_PRESET_SEL {
+            self.preset_sel = (idx + 1).clamp(1, i32::from(self.model().presets)) as u8;
+            self.dirty = true;
+            return;
+        }
+        if id == ID_STORE_SLOT {
+            self.store_slot = (idx + 1).clamp(1, i32::from(self.model().presets)) as u8;
+            let slot = self.preset_slot_name(self.store_slot);
+            if !Self::slot_empty(&slot) {
+                self.ui(|u| u.set_store_name(ss(&slot)));
+            }
+            self.dirty = true;
+            self.refresh_presets();
+            return;
+        }
+        if id == ID_LOAD_FILE {
+            if let Some(p) = self.backup_files.get(idx.max(0) as usize).cloned() {
+                self.load_setup_path(p);
+            }
+            return;
+        }
+        if id <= ID_LOAD_BASE && id > ID_LOAD_BASE - 4 {
+            let out = (ID_LOAD_BASE - id) as usize;
+            if let Some(&ohms) = config::LOADS.get(idx.max(0) as usize) {
+                while self.unit_cfg.loads.len() <= out {
+                    self.unit_cfg.loads.push(config::DEFAULT_LOAD_OHMS);
+                }
+                self.unit_cfg.loads[out] = ohms;
+                self.save_unit_cfg();
+            }
             return;
         }
         let Some(key) = params::decode(id) else {
@@ -1750,6 +2035,19 @@ impl App {
     }
 
     fn entry_commit(&mut self, id: i32, s: String) {
+        if id == ID_AMP_GAIN {
+            match s
+                .trim()
+                .trim_end_matches("dB")
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+            {
+                Ok(g) => self.set_amp_gain(g),
+                Err(_) => self.toast(format!("Cannot read \"{s}\" as dB"), true),
+            }
+            return;
+        }
         if id <= ID_STORE_BASE {
             self.store_named((ID_STORE_BASE - id) as u8, s);
             return;
@@ -1893,6 +2191,57 @@ impl App {
             move |app| {
                 let (n, skipped) = app.copy_params(src, dst, false);
                 app.toast(format!("Copied {n} settings from {ns} to {nd}{}.", skipped_note(skipped)), false);
+            },
+        );
+    }
+
+    /// One-click routing presets (0 mono sum, 1 stereo, 2 one-to-one, 3 clear).
+    fn mixer_preset_ask(&mut self, which: i32) {
+        if !self.live() || self.effective_read_only() {
+            return;
+        }
+        let model = self.model();
+        let (title, text) = match which {
+            0 => (
+                "Mono sum?",
+                "Every output gets In 1 + In 2 at -6 dB each; In 3/4 off.",
+            ),
+            1 => (
+                "Stereo routing?",
+                "In 1 → Out 1 and Out 3, In 2 → Out 2 and Out 4 at 0 dB; everything else off.",
+            ),
+            2 => ("1:1 routing?", "In n → Out n at 0 dB; everything else off."),
+            _ => (
+                "Clear routing?",
+                "All crosspoints off: every output goes silent.",
+            ),
+        };
+        let mut plan = Vec::new();
+        for (o, out) in model.output_channels().enumerate() {
+            for (i, inp) in model.input_channels().enumerate() {
+                let g = match which {
+                    0 if i < 2 => -600,
+                    1 if i == o % 2 => 0,
+                    2 if i == o => 0,
+                    _ => -4800,
+                };
+                plan.push((Self::ck(&model::MIXER, out, inp), g));
+            }
+        }
+        self.confirm(
+            title,
+            &format!("{text} Applies to the unit immediately."),
+            "Apply",
+            true,
+            move |app| {
+                for (k, g) in plan {
+                    if let Some(cur) = app.int(&k)
+                        && cur > -4800
+                    {
+                        app.last_mix.insert(k, cur);
+                    }
+                    app.edit(k, g);
+                }
             },
         );
     }
@@ -2215,6 +2564,8 @@ impl App {
                         false,
                     );
                 }
+                self.unit_key = h.announcement().mac.clone();
+                self.unit_cfg = self.cfg.unit(&self.unit_key);
                 self.target = Some((h.addr(), Some(h.announcement().clone())));
                 self.handle = Some(h);
                 let page = self.ui(|u| u.get_page()).unwrap_or(0);
@@ -2288,8 +2639,38 @@ impl App {
         );
     }
 
-    fn store_ask(&mut self, n: i32) {
-        let n = n.clamp(1, 255) as u8;
+    /// Store dialog: slot (default: current preset) and name.
+    fn store_dialog(&mut self) {
+        let cur = self
+            .int(&Self::gk(&model::PRESET_NUMBER))
+            .unwrap_or(i64::from(self.preset_sel));
+        let n = cur.clamp(1, i64::from(self.model().presets)) as u8;
+        self.store_dialog_for(n);
+    }
+
+    fn store_dialog_for(&mut self, n: u8) {
+        if self.handle.is_none() || self.effective_read_only() {
+            return;
+        }
+        self.store_slot = n;
+        let slot = self.preset_slot_name(n);
+        let name = if Self::slot_empty(&slot) {
+            self.text(&Self::gk(&model::PRESET_NAME))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            slot
+        };
+        self.dirty = true;
+        self.refresh_presets();
+        self.ui(|u| {
+            u.set_store_name(ss(&name));
+            u.set_store_open(true);
+        });
+    }
+
+    fn store_named(&mut self, n: u8, name: String) {
         let level = self
             .int(&Self::gk(&model::CURRENT_USER))
             .unwrap_or(i64::from(user::LOCKED));
@@ -2300,26 +2681,6 @@ impl App {
             );
             return;
         }
-        let slot = self.preset_slot_name(n);
-        let initial = if Self::slot_empty(&slot) {
-            self.text(&Self::gk(&model::PRESET_NAME))
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        } else {
-            slot
-        };
-        self.ui(|u| {
-            u.set_entry_id(ID_STORE_BASE - i32::from(n));
-            u.set_entry_title(ss(format!("Store current settings to slot {n}: name")));
-            u.set_entry_initial(ss(&initial));
-            u.set_entry_hint(ss("Up to 16 characters."));
-            u.set_entry_password(false);
-            u.set_entry_open(true);
-        });
-    }
-
-    fn store_named(&mut self, n: u8, name: String) {
         let Some(h) = self.handle.clone() else { return };
         let name: String = name
             .trim()
@@ -2389,20 +2750,63 @@ impl App {
         );
     }
 
-    fn save_backup(&mut self) {
+    fn unit_name_or(&self, dflt: &str) -> String {
+        let n = self
+            .text(&Self::gk(&model::UNIT_NAME))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if n.is_empty() { dflt.to_string() } else { n }
+    }
+
+    /// Save to file: native dialog on desktop, app-data folder on phones
+    /// (or with DSPCTL_NO_NATIVE_DIALOG set).
+    fn save_file(&mut self) {
         if self.handle.is_none() {
             return;
         }
-        let unit = self
-            .text(&Self::gk(&model::UNIT_NAME))
-            .unwrap_or("unit")
-            .trim()
-            .to_string();
+        let unit = self.unit_name_or("unit");
+        let fname = backup::file_name(&unit);
+        if let Some(dialog) = native_dialog() {
+            let dir = self.backup_dir.clone();
+            let _ = std::fs::create_dir_all(&dir);
+            backend::spawn(
+                async move {
+                    dialog
+                        .set_directory(&dir)
+                        .set_file_name(&fname)
+                        .add_filter("dspctl setup", &["toml"])
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| {
+                    with_app(|a| match p {
+                        Some(p) => a.write_setup(p),
+                        None => a.toast("No file chosen; nothing saved.", false),
+                    })
+                },
+            );
+        } else {
+            let p = self.backup_dir.join(fname);
+            self.write_setup(p);
+        }
+    }
+
+    fn write_setup(&mut self, path: PathBuf) {
+        let path = if path.extension().is_none() {
+            path.with_extension(backup::EXT)
+        } else {
+            path
+        };
+        let unit = self.unit_name_or("unit");
         let (text, n) = backup::export(self.model(), &self.values, &unit);
         let total = dspctl_proto::setup::paths(self.model()).len();
-        let path = self.backup_dir.join(backup::file_name(&unit));
-        let res =
-            std::fs::create_dir_all(&self.backup_dir).and_then(|_| std::fs::write(&path, text));
+        let res = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| std::fs::write(&path, text));
         match res {
             Ok(()) => {
                 let missing = total.saturating_sub(n);
@@ -2421,11 +2825,61 @@ impl App {
         self.refresh_backups();
     }
 
-    fn load_backup_ask(&mut self, i: i32) {
-        use dspctl_proto::setup::Setup;
-        let Some(path) = self.backup_files.get(i.max(0) as usize).cloned() else {
+    /// Load from file: native dialog on desktop, list of the app-data
+    /// folder on phones.
+    fn load_file(&mut self) {
+        if self.handle.is_none() {
             return;
-        };
+        }
+        if let Some(dialog) = native_dialog() {
+            let dir = self.backup_dir.clone();
+            backend::spawn(
+                async move {
+                    dialog
+                        .set_directory(&dir)
+                        .add_filter("dspctl setup", &["toml"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| {
+                    with_app(|a| {
+                        if let Some(p) = p {
+                            a.load_setup_path(p)
+                        }
+                    })
+                },
+            );
+            return;
+        }
+        self.refresh_backups();
+        if self.backup_files.is_empty() {
+            self.toast(
+                format!("No setup files in {}.", self.backup_dir.display()),
+                true,
+            );
+            return;
+        }
+        let names: Vec<SharedString> = self
+            .backup_files
+            .iter()
+            .map(|p| {
+                ss(p.file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default())
+            })
+            .collect();
+        self.ui(|u| {
+            u.set_pick_id(ID_LOAD_FILE);
+            u.set_pick_title(ss("Load setup file"));
+            u.set_pick_options(ModelRc::new(VecModel::from(names)));
+            u.set_pick_current(-1.0);
+            u.set_pick_open(true);
+        });
+    }
+
+    fn load_setup_path(&mut self, path: PathBuf) {
+        use dspctl_proto::setup::Setup;
         let fname = path
             .file_name()
             .map(|f| f.to_string_lossy().to_string())
@@ -2553,7 +3007,10 @@ impl App {
                         &format!("{msg} The setup is live but not stored: it is lost at power-off unless stored. Store it to the current slot {n} \"{slot}\" now? (Use Store on any other slot in the Slots tab to pick a different one.)"),
                         &format!("Store to {n}…"),
                         false,
-                        move |app| app.store_ask(n as i32),
+                        move |app| {
+                            app.store_slot = n as u8;
+                            app.store_dialog_for(n as u8)
+                        },
                     );
                 }
                 _ => app.toast(format!("{msg} Store it to a preset slot to keep it over a power cycle."), failed > 0),
@@ -2705,6 +3162,50 @@ impl App {
         }
         self.meters_new = true;
         self.dirty = true;
+    }
+}
+
+/// Native file dialog (desktop, XDG portal on Linux). None on phones or
+/// when DSPCTL_NO_NATIVE_DIALOG is set (then the app-data list is used).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn native_dialog() -> Option<rfd::AsyncFileDialog> {
+    if std::env::var_os("DSPCTL_NO_NATIVE_DIALOG").is_some() {
+        return None;
+    }
+    Some(rfd::AsyncFileDialog::new())
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn native_dialog() -> Option<NoDialog> {
+    None
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct NoDialog;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl NoDialog {
+    fn set_directory(self, _: &std::path::Path) -> Self {
+        self
+    }
+    fn set_file_name(self, _: &str) -> Self {
+        self
+    }
+    fn add_filter(self, _: &str, _: &[&str]) -> Self {
+        self
+    }
+    async fn save_file(self) -> Option<NoHandle> {
+        None
+    }
+    async fn pick_file(self) -> Option<NoHandle> {
+        None
+    }
+}
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct NoHandle;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl NoHandle {
+    fn path(&self) -> &std::path::Path {
+        std::path::Path::new("")
     }
 }
 
