@@ -10,16 +10,17 @@ name = "DnB GoTo"
 model = "1_10_51"   # Sinbosen D4-3500 (ALLDSP SBD44 + D4)
 
 # ---- inputs -------------------------------------------------------------
-# In 1 = mixer on analog jacks 1+2, summed to mono by the unit, -10 dB.
-# In 3 = Mesh via the Fosi DS2 (fixed full output) on jacks 3+4, summed, -18 dB
-#        (by ear 2026-12-21: 0 dB far too loud, -14 still loud).
+# In 1 = DJ mixer XLR master on jacks 1+2, summed to mono, -14 dB: a hot mixer
+#        (+9..+12 dBu program) stays ~4-7 dB below the sub limiter (+16.4 dBu at source).
+# In 3 = Mesh via the Fosi DS2 4.4 mm balanced -> XLR (fixed full output, 4 Vrms max =
+#        +14.2 dBu, program ~+6..+8 dBu) on jacks 3+4, summed, -10 dB: ~4 dB above In 1
 # In 2 and In 4 are unused (their jacks are summed into In 1 / In 3) and muted.
 # Links off: the unit's empty preset links In 1+2 and In 3+4, and a link
 # copies every write (mute, gain) onto the partner.
 [in1]
 input_select = "Analog 1+2"
 link = false
-gain = -10.0
+gain = -14.0
 mute = false
 [in1.peq.1]
 type = "Low shelf"
@@ -40,7 +41,7 @@ mute = true
 [in3]
 input_select = "Analog 3+4"
 link = false
-gain = -18.0
+gain = -10.0
 mute = false
 [in3.peq.1]
 type = "Low shelf"
