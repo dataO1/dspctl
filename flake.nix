@@ -12,7 +12,17 @@
   };
 
   outputs = { self, nixpkgs, flake-utils, crane, rust-overlay }:
-    flake-utils.lib.eachDefaultSystem (system:
+    {
+      # `pkgs.dspctl` for NixOS / Home Manager configurations.
+      overlays.default = final: prev: {
+        dspctl = self.packages.${prev.stdenv.hostPlatform.system}.dspctl;
+      };
+
+      # Home Manager: `programs.dspctl.enable = true;`
+      homeManagerModules.default = import ./nix/home-manager.nix self;
+      homeModules.default = self.homeManagerModules.default;
+    }
+    // flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
           inherit system;
@@ -56,7 +66,8 @@
             (craneLib.filterCargoSources path type)
             || (lib.hasSuffix ".slint" path)
             || (lib.hasInfix "/assets/" path)
-            || (lib.hasInfix "/testdata/" path);
+            || (lib.hasInfix "/testdata/" path)
+            || (lib.hasInfix "/docs/" path && lib.hasSuffix ".md" path);
         };
 
         commonArgs = {
@@ -77,7 +88,22 @@
           doCheck = false; # tests run once in checks.tests
         });
 
-        dspctl-cli = mkBin "dspctl";
+        # CLI with man page and shell completions generated from clap.
+        dspctl-cli = (mkBin "dspctl").overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.installShellFiles ];
+          postInstall = (old.postInstall or "") + lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+            $out/bin/dspctl manpage > dspctl.1
+            installManPage dspctl.1
+            installShellCompletion --cmd dspctl \
+              --bash <($out/bin/dspctl completions bash) \
+              --zsh <($out/bin/dspctl completions zsh) \
+              --fish <($out/bin/dspctl completions fish)
+            mkdir -p $out/share/doc/dspctl
+            cp ${./docs/cli-guide.md} $out/share/doc/dspctl/cli-guide.md
+            cp ${./docs/setup-files.md} $out/share/doc/dspctl/setup-files.md
+          '';
+          meta = (old.meta or { }) // { mainProgram = "dspctl"; };
+        });
         dspctl-sim = mkBin "dspctl-sim";
         dspctl-app-unwrapped = mkBin "dspctl-app";
         dspctl-app = pkgs.symlinkJoin {
@@ -89,6 +115,30 @@
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath guiRuntimeLibs}
           '';
           meta.mainProgram = "dspctl-app";
+        };
+
+        desktopItem = pkgs.makeDesktopItem {
+          name = "dspctl";
+          desktopName = "dspctl";
+          genericName = "Amplifier DSP control";
+          comment = "Control ALLDSP-based amplifiers (Sinbosen D4-3500)";
+          exec = "dspctl-app";
+          icon = "audio-card";
+          categories = [ "AudioVideo" "Audio" ];
+        };
+
+        # Everything: GUI (dspctl-app), CLI (dspctl, man page, completions),
+        # simulator (dspctl-sim), desktop entry.
+        dspctl = pkgs.symlinkJoin {
+          name = "dspctl-0.1.0";
+          paths = [ dspctl-cli dspctl-app dspctl-sim desktopItem ];
+          meta = {
+            description = "FOSS network control for ALLDSP amplifiers (Sinbosen D4-3500)";
+            homepage = "https://github.com/dataO1/dspctl";
+            license = lib.licenses.gpl3Plus;
+            mainProgram = "dspctl";
+            platforms = lib.platforms.linux ++ lib.platforms.darwin;
+          };
         };
 
         # Android SDK + NDK r30 (Slint's prebuilt Skia needs the r30 libc++).
@@ -137,8 +187,9 @@
       in
       {
         packages = {
-          default = dspctl-app;
-          inherit dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract;
+          default = dspctl;
+          inherit dspctl dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract;
+        } // lib.optionalAttrs (system == "x86_64-linux") {
           android-emulator = androidEmulator;
         };
 
@@ -177,6 +228,22 @@
             vendor-extract
           ];
           LD_LIBRARY_PATH = lib.makeLibraryPath guiRuntimeLibs;
+          shellHook = ''
+            cat <<'BANNER'
+            dspctl dev shell: FOSS control for ALLDSP amplifiers (Sinbosen D4-3500)
+
+            Build / test       cargo build --workspace     cargo test --workspace     nix flake check
+            Simulator          cargo run -p dspctl-sim -- --bind 127.0.0.1:50675 -v
+            GUI                cargo run -p dspctl-app      (DSPCTL_CONNECT=127.0.0.1:50675 to auto-connect)
+            CLI                cargo run -p dspctl -- -u 127.0.0.1 info
+            CLI guide          cargo run -q -p dspctl -- guide        (setup files: guide setup)
+            Android APK        nix develop .#android -c scripts/build-apk.sh
+            Vendor diff test   unshare -rn bash scripts/allcontrol-vs-sim.sh <allcontrol-dir> target/debug/dspctl-sim <out>
+
+            Docs: README.md  docs/cli-guide.md  docs/setup-files.md  docs/protocol.md  docs/device-model.md
+            Safety: never point experiments at a live PA without --read-only first; speaker-layer writes need --installer.
+            BANNER
+          '';
         };
 
         devShells.android = pkgs.mkShell {
@@ -185,6 +252,7 @@
             androidSdk
             pkgs.jdk17
             pkgs.cargo-ndk
+            pkgs.cargo-apk
             pkgs.gradle
             pkgs.pkg-config
           ];
@@ -195,6 +263,10 @@
           # Slint's Android backend compiles a Java helper against this jar.
           ANDROID_JAR = "${androidSdk}/libexec/android-sdk/platforms/android-35/android.jar";
           GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdk}/libexec/android-sdk/build-tools/35.0.0/aapt2";
+          shellHook = ''
+            echo "dspctl Android shell: scripts/build-apk.sh -> target/release/apk/dspctl.apk (arm64 + x86_64)"
+            echo "Install on a phone: adb install -r target/release/apk/dspctl.apk"
+          '';
         };
       });
 }

@@ -21,6 +21,24 @@ reimplemented for interoperability with hardware the authors own.
 | Device | Unit name, firmware info, status flags, standby/wake, locate, auto-standby, network settings, login |
 | Safety | Output limiter capped at the factory +12.6 dB, speaker layer locked behind *installer mode*, read-only mode, every vendor firmware/bootloader/factory command is refused |
 
+## Install
+
+Nix flake (GUI `dspctl-app`, CLI `dspctl` with man page and completions, simulator `dspctl-sim`):
+
+```nix
+# flake.nix
+inputs.dspctl.url = "github:dataO1/dspctl";
+
+# Home Manager
+imports = [ inputs.dspctl.homeManagerModules.default ];
+programs.dspctl = { enable = true; unit = "192.168.1.50"; };   # unit: optional default DSPCTL_UNIT
+
+# or plain package
+home.packages = [ inputs.dspctl.packages.${pkgs.system}.dspctl ];
+```
+
+`overlays.default` provides `pkgs.dspctl`. Usage guide: `dspctl guide`, `man dspctl`.
+
 ## Quick start (NixOS / any Nix)
 
 ```sh

@@ -16,7 +16,23 @@ use dspctl_client::{ConnectOptions, Event, UnitHandle};
 #[command(
     name = "dspctl",
     version,
-    about = "Control ALLDSP-based amplifiers over the network"
+    about = "Control ALLDSP-based amplifiers (Sinbosen D4-3500 et al.) over the network",
+    long_about = "Control ALLDSP-based amplifiers (Sinbosen D4-3500 = ALLDSP SBD44 + D4) over Ethernet: \
+discover units, read and write every DSP parameter, manage presets, and apply setup files \
+(TOML presets in engineering units).\n\nRun `dspctl guide` for the full usage guide \
+(written for people and automation agents) and `dspctl guide setup` for the setup-file format.",
+    after_long_help = "EXAMPLES:\n  \
+dspctl discover 192.168.1.0/24\n  \
+dspctl -u 192.168.1.50 info\n  \
+dspctl -u 192.168.1.50 get out1.peq.3\n  \
+dspctl -u 192.168.1.50 set in1.gain -6\n  \
+dspctl -u 192.168.1.50 --installer set out1.hpf.freq 35\n  \
+dspctl -u 192.168.1.50 setup export -o backup.toml\n  \
+dspctl -u 192.168.1.50 --installer setup apply tuned.toml --yes --store 2\n  \
+dspctl -u 192.168.1.50 preset recall 2\n\n\
+Paths: <channel>.<name>, <channel>.<block>.<name>, <channel>.peq.<band>.<name>, \
+<output>.mixer.<input>, unit.<name>; list them with `dspctl params`.\n\
+Exit status: 0 on success, non-zero on error (message on stderr)."
 )]
 struct Cli {
     /// Unit address (host or host:port). Not needed for `discover`.
@@ -88,6 +104,16 @@ enum Cmd {
     },
     /// Follow value changes.
     Watch,
+    /// Print the usage guide (`guide setup`: setup-file reference).
+    Guide {
+        /// Topic: omit for the CLI guide, `setup` for setup files.
+        topic: Option<String>,
+    },
+    /// Write the man page (roff) to stdout.
+    #[command(hide = true)]
+    Manpage,
+    /// Write shell completions to stdout (bash, zsh, fish, elvish, powershell).
+    Completions { shell: clap_complete::Shell },
     /// Setup files (TOML, engineering units): template, export, validate, diff, apply.
     Setup {
         #[command(subcommand)]
@@ -636,6 +662,19 @@ async fn main() -> Result<()> {
             h.close().await;
         }
         Cmd::Setup { op } => setup_cmd(&cli, op).await?,
+        Cmd::Guide { topic } => match topic.as_deref() {
+            None | Some("cli") => print!("{}", include_str!("../../../docs/cli-guide.md")),
+            Some("setup") => print!("{}", include_str!("../../../docs/setup-files.md")),
+            Some(t) => bail!("unknown topic {t:?}; topics: cli, setup"),
+        },
+        Cmd::Manpage => {
+            let man = clap_mangen::Man::new(<Cli as clap::CommandFactory>::command());
+            man.render(&mut std::io::stdout())?;
+        }
+        Cmd::Completions { shell } => {
+            let mut cmd = <Cli as clap::CommandFactory>::command();
+            clap_complete::generate(*shell, &mut cmd, "dspctl", &mut std::io::stdout());
+        }
         Cmd::Watch => {
             let h = connect(&cli).await?;
             let mut rx = h.subscribe();
