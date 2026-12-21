@@ -383,9 +383,10 @@ pub static LPF_FREQ: ParamDef = def!(
     "LPF frequency",
     LPF,
     FREQ,
-    freq(20, 20001),
+    // 20001 and up = off; the unit's empty preset uses 20002.
+    freq(20, 20002),
     Admin,
-    20001
+    20002
 );
 pub static LPF_TYPE_IN: ParamDef = def!(
     "lpf.type",
@@ -499,7 +500,8 @@ pub static COMP_HOLD: ParamDef = def!(
     "Hold",
     COMPRESSOR,
     HOLD,
-    num(1, 10000, 1.0, Unit::Ms),
+    // The unit holds 0 here (block 0 mirrors the limiter).
+    num(0, 10000, 1.0, Unit::Ms),
     Admin,
     100
 );
@@ -508,7 +510,8 @@ pub static COMP_RATIO: ParamDef = def!(
     "Ratio",
     COMPRESSOR,
     RATIO,
-    num(12, 250, 10.0, Unit::Ratio),
+    // 25.5 is the unit's limiter ratio for block 0.
+    num(12, 255, 10.0, Unit::Ratio),
     Admin,
     100
 );
@@ -773,6 +776,9 @@ pub const COMMANDS: &[(u8, &str)] = &[
     (command::GOTO_STANDBY, "Standby"),
     (command::EXIT_STANDBY, "Wake up"),
     (command::LOCATE, "Locate"),
+    // Live state only (like a recall): resets the DSP to the unit's own
+    // empty preset. Stored presets are untouched.
+    (command::LOAD_EMPTY_PRESET, "Load empty preset"),
     (
         command::ACTIVATE_NEW_NETWORK_SETTINGS,
         "Apply network settings",

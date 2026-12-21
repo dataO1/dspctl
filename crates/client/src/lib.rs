@@ -3,6 +3,7 @@
 //! This file is the API contract shared by the CLI and the GUI. Signatures of
 //! the public items below are stable; implementations live in the modules.
 
+pub mod defaults;
 pub mod discovery;
 pub mod session;
 pub mod state;

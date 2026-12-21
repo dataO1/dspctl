@@ -116,6 +116,26 @@ enum Cmd {
         #[command(subcommand)]
         op: SetupOp,
     },
+    /// The unit's own defaults (its empty preset), which complete setup files
+    /// reset unlisted parameters to. Learned from the unit once per model and
+    /// firmware and cached.
+    Defaults {
+        #[command(subcommand)]
+        op: DefaultsOp,
+    },
+}
+
+#[derive(Subcommand)]
+enum DefaultsOp {
+    /// Show whether this unit's defaults are known and where they are cached.
+    Show,
+    /// Learn them: loads the unit's empty preset (changes the live sound until
+    /// a preset is recalled or a setup applied; stored presets are untouched).
+    Learn {
+        /// Required: confirms the live sound may change.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -138,8 +158,9 @@ enum SetupOp {
     /// Show which parameters differ from the unit (unlisted ones count as defaults).
     Diff { file: PathBuf },
     /// Make the unit match the file. Channel parameters the file does not list
-    /// are reset to their defaults unless the file has [meta] mode = "partial".
-    /// Only values that differ are written.
+    /// are reset to the unit's own defaults (learned on first use: the unit
+    /// loads its empty preset first) unless the file has [meta] mode =
+    /// "partial". Only values that differ are written.
     Apply {
         file: PathBuf,
         /// Actually write (without it, only the plan is shown).
@@ -711,6 +732,35 @@ async fn main() -> Result<()> {
             h.close().await;
         }
         Cmd::Setup { op } => setup_cmd(&cli, op).await?,
+        Cmd::Defaults { op } => {
+            let dir = dspctl_client::defaults::cache_dir();
+            let h = connect(&cli).await?;
+            let build = dspctl_client::defaults::firmware_build(&h).await?;
+            let file = dspctl_client::defaults::cache_file(&dir, h.model(), build);
+            match op {
+                DefaultsOp::Show => match dspctl_client::defaults::cached(&h, &dir).await? {
+                    Some(s) => println!("known: {} values, {}", s.values.len(), file.display()),
+                    None => println!(
+                        "not learned yet for this model and firmware (build {build}); \
+                             `dspctl defaults learn --yes`, or the first complete `setup apply --yes`, learns them"
+                    ),
+                },
+                DefaultsOp::Learn { yes } => {
+                    if !yes {
+                        h.close().await;
+                        bail!(
+                            "learning loads the unit's empty preset (the sound changes); pass --yes"
+                        );
+                    }
+                    let s = dspctl_client::defaults::learn(&h, &dir).await?;
+                    println!("learned {} values -> {}", s.values.len(), file.display());
+                    println!(
+                        "the unit now runs its empty preset: recall a preset or apply a setup"
+                    );
+                }
+            }
+            h.close().await;
+        }
         Cmd::Guide { topic } => match topic.as_deref() {
             None | Some("cli") => print!("{}", include_str!("../../../docs/cli-guide.md")),
             Some("setup") => print!("{}", include_str!("../../../docs/setup-files.md")),
@@ -784,6 +834,10 @@ fn report_issues(issues: &[Issue]) -> bool {
     fatal
 }
 
+const DEFAULTS_UNKNOWN: &str = "this unit's own defaults are not known yet, so the resets of a complete \
+setup cannot be shown. `dspctl defaults learn --yes` learns them (loads the unit's empty preset; the sound \
+changes until you apply or recall), and so does `setup apply --yes`. Or set [meta] mode = \"partial\".";
+
 async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
     let model = &dspctl_client::proto::model::SBD44_D4;
     match op {
@@ -792,16 +846,15 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let setup = load_setup(file)?;
             let (writes, issues) = setup.resolve(model);
             let fatal = report_issues(&issues);
-            let resets = writes.iter().filter(|w| w.default).count();
             println!(
-                "{} parameters from the file ok, {resets} not listed (reset to default{}), {} issues",
-                writes.len() - resets,
+                "{} parameters ok, {} issues; {}",
+                writes.len(),
+                issues.len(),
                 if setup.partial {
-                    "; partial file: none"
+                    "partial: only these are written"
                 } else {
-                    ""
-                },
-                issues.len()
+                    "complete: everything else is reset to the unit's own defaults when applied"
+                }
             );
             if fatal {
                 bail!("setup has errors");
@@ -828,10 +881,20 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
         SetupOp::Diff { file } => {
             let setup = load_setup(file)?;
             let h = connect(cli).await?;
-            let (writes, issues) = setup.resolve(h.model());
+            let (mut writes, issues) = setup.resolve(h.model());
             if report_issues(&issues) {
                 h.close().await;
                 bail!("setup has errors");
+            }
+            if !setup.partial {
+                let dir = dspctl_client::defaults::cache_dir();
+                match dspctl_client::defaults::cached(&h, &dir).await? {
+                    Some(d) => setup.fill_defaults(h.model(), &d, &mut writes),
+                    None => {
+                        h.close().await;
+                        bail!("{DEFAULTS_UNKNOWN}");
+                    }
+                }
             }
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
             read_and_wait(&h, &keys).await?;
@@ -863,11 +926,22 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
         } => {
             let setup = load_setup(file)?;
             let h = connect(cli).await?;
-            let (writes, issues) = setup.resolve(h.model());
+            let (mut writes, issues) = setup.resolve(h.model());
             let wrong_model = issues.iter().any(|i| matches!(i, Issue::WrongModel { .. }));
             if report_issues(&issues) && (!force || wrong_model) {
                 h.close().await;
                 bail!("setup has errors; fix them or pass --force to skip those entries");
+            }
+            if !setup.partial {
+                let dir = dspctl_client::defaults::cache_dir();
+                // Learning loads the empty preset; only when actually applying.
+                match dspctl_client::defaults::get(&h, &dir, *yes).await? {
+                    Some(d) => setup.fill_defaults(h.model(), &d, &mut writes),
+                    None => {
+                        h.close().await;
+                        bail!("{DEFAULTS_UNKNOWN}");
+                    }
+                }
             }
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
             read_and_wait(&h, &keys).await?;
@@ -897,7 +971,17 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
                 return Ok(());
             }
             let mut rx = h.subscribe();
-            for w in &changes {
+            // Links first and confirmed before anything else: a linked pair
+            // copies every write onto the partner channel.
+            type W<'a> = &'a &'a dspctl_client::proto::setup::Write;
+            let (links, rest): (Vec<W>, Vec<W>) =
+                changes.iter().partition(|w| w.path.ends_with(".link"));
+            for w in &links {
+                h.set_confirmed(w.param.key, w.value.clone())
+                    .await
+                    .with_context(|| w.path.clone())?;
+            }
+            for w in &rest {
                 h.set(w.param.key, w.value.clone())
                     .with_context(|| w.path.clone())?;
             }

@@ -5,11 +5,26 @@ person or an agent that measured the system) the unit of exchange is a
 **setup file**: TOML in engineering units.
 
 A setup file is **complete**: it describes the whole DSP setup. When it is
-applied, every channel parameter the file does not list goes back to its
-model default, so the result never depends on what the unit had before (old
-EQ bands, a gain changed by hand). The file only needs to list what differs
-from the defaults (`dspctl setup template` prints them). Never reset: unit
-settings (`unit.*`: name, network, standby) and channel names.
+applied, every channel parameter the file does not list goes back to the
+**unit's own default** (its empty preset), so the result never depends on what
+the unit had before (old EQ bands, a gain changed by hand). The file only
+needs to list what differs from that. Never reset: unit settings (`unit.*`:
+name, network, standby), channel names, and the `comp.*` fields the unit
+derives from the limiter.
+
+The defaults are learned from the unit, not built into dspctl: units differ
+per model, firmware and channel (input sources, routing, compressor types,
+linked pairs). `dspctl defaults learn --yes` makes the unit load its empty
+preset, reads every value and caches them per model and firmware build
+(`~/.local/share/dspctl/defaults/`). The first complete `setup apply --yes`
+does the same automatically; `setup diff` needs them learned. Learning changes
+the live sound until a setup is applied or a preset recalled; stored presets
+are untouched.
+
+The empty preset links channel pairs (In 1+2, In 3+4, Out 1+2, Out 3+4). A
+linked pair copies every write onto its partner, so a setup with different
+settings per output must set `link = false` on out1 and out3. dspctl writes
+link changes first.
 
 For a quick change of a few values, mark the file partial:
 

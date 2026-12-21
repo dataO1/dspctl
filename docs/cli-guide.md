@@ -69,6 +69,8 @@ is printed. The output limiter threshold never exceeds the factory +12.6 dB.
 | `set <path> <value>` | Write one value and print what the unit confirmed |
 | `preset list` / `preset recall N` / `preset store N [--name X]` / `preset startup [N\|last]` | Preset slots 1-100; `startup` shows or sets the power-on preset |
 | `setup template` / `export` / `validate` / `diff` / `apply` | Setup files (section 4) |
+| `defaults show` / `defaults learn --yes` | The unit's own defaults that complete setups reset to (learned from the unit, cached) |
+| `command "load empty preset"` | Load the unit's empty preset (live state only) |
 | `dump [--presets] [-o file.json]` / `restore file.json --yes` | Raw full backup in wire units |
 | `command standby\|wake\|locate` | Unit commands |
 | `login <password>` | Log in to a higher user level |
@@ -80,8 +82,10 @@ is printed. The output limiter threshold never exceeds the factory +12.6 dB.
 
 A setup file is TOML in engineering units. It is the way to hand tuned
 settings from a measurement session to the amplifier. Files are complete:
-applying one resets every channel parameter it does not list to the model
-default (unit settings and channel names excepted). `[meta] mode = "partial"`
+applying one resets every channel parameter it does not list to the unit's
+own default, learned once per model and firmware (`dspctl defaults learn
+--yes`; unit settings and channel names excepted). The empty preset links
+Out 1+2 and Out 3+4: set `link = false` when the outputs differ. `[meta] mode = "partial"`
 writes only the listed values.
 
 ```sh

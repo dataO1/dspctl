@@ -79,6 +79,14 @@ pub fn skin_id(model: &Model) -> String {
     format!("{a}_{b}_{c}")
 }
 
+/// Channel-pair links go first: while a pair is linked the unit copies every
+/// write to one channel onto its partner (an empty preset links In 1+2, In
+/// 3+4, Out 1+2 and Out 3+4), so writing values before unlinking would
+/// overwrite the partner. Stable: the rest keeps its order.
+pub fn links_first(writes: &mut [Write]) {
+    writes.sort_by_key(|w| !w.path.ends_with(".link"));
+}
+
 /// Parameters a complete setup resets when the file does not list them:
 /// channel parameters except names. Unit settings stay as they are, and so
 /// do the `comp.*` members: they share compressor block 0 with the limiter
@@ -421,7 +429,9 @@ impl Setup {
         }
     }
 
-    /// Model defaults as a setup (a complete template).
+    /// Generic model defaults as a setup (an offline template). A unit's own
+    /// defaults differ per model and channel; complete setups are applied
+    /// against those (see [`Setup::fill_defaults`]).
     pub fn defaults(model: &Model) -> Self {
         let mut out = BTreeMap::new();
         for (path, p) in paths(model) {
@@ -443,9 +453,9 @@ impl Setup {
 
     /// Resolve against a model: writes to perform plus issues found.
     /// Unknown paths and type errors are issues and produce no write;
-    /// out-of-range numbers are clamped and reported. Unless the setup is
-    /// partial, every resettable parameter the file does not list gets a
-    /// write of its model default (`Write::default`).
+    /// out-of-range numbers are clamped and reported. Only the listed
+    /// parameters; a complete setup adds its resets with
+    /// [`Setup::fill_defaults`].
     pub fn resolve(&self, model: &Model) -> (Vec<Write>, Vec<Issue>) {
         let all = paths(model);
         let index: BTreeMap<String, Param> = all.iter().cloned().collect();
@@ -507,23 +517,40 @@ impl Setup {
             }
         }
         shelf_q(&index, &mut writes, &mut issues);
-        if !self.partial {
-            for (path, p) in all {
-                if self.values.contains_key(&path)
-                    || writes.iter().any(|w| w.path == path)
-                    || !resettable(&path, &p)
-                {
-                    continue;
-                }
+        links_first(&mut writes);
+        (writes, issues)
+    }
+
+    /// For a complete setup, add a write for every resettable parameter the
+    /// file does not list, with the value from `unit_defaults`: the unit's
+    /// own empty preset, learned from the unit (see dspctl_client::defaults).
+    /// Parameters the defaults do not cover are left alone. No-op for
+    /// partial setups.
+    pub fn fill_defaults(&self, model: &Model, unit_defaults: &Setup, writes: &mut Vec<Write>) {
+        if self.partial {
+            return;
+        }
+        for (path, p) in paths(model) {
+            if self.values.contains_key(&path)
+                || writes.iter().any(|w| w.path == path)
+                || !resettable(&path, &p)
+            {
+                continue;
+            }
+            if let Some(value) = unit_defaults
+                .values
+                .get(&path)
+                .and_then(|v| to_raw(&p, v).ok())
+            {
                 writes.push(Write {
                     path,
                     param: p,
-                    value: Value::Int(p.def.default),
+                    value,
                     default: true,
                 });
             }
         }
-        (writes, issues)
+        links_first(writes);
     }
 }
 
@@ -667,29 +694,45 @@ mod tests {
     }
 
     #[test]
-    fn complete_setup_resets_unlisted_channel_params() {
+    fn complete_setup_resets_unlisted_from_unit_defaults() {
         let m = &SBD44_D4;
+        // Stand-in for a learned empty preset: per-channel values that differ
+        // from the generic model defaults.
+        let mut unit = Setup::defaults(m);
+        unit.values.insert(
+            "in1.input_select".into(),
+            EngValue::Text("Analog 1+2".into()),
+        );
+        unit.values.insert(
+            "out1.blc.1.type".into(),
+            EngValue::Text("Full range".into()),
+        );
         let s = Setup::from_toml("[out4.peq.1]\ngain = -9.0\n").unwrap();
         assert!(!s.partial);
-        let (writes, issues) = s.resolve(m);
+        let (mut writes, issues) = s.resolve(m);
         assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(writes.len(), 1);
+        s.fill_defaults(m, &unit, &mut writes);
         let get = |p: &str| writes.iter().find(|w| w.path == p);
-        let listed = get("out4.peq.1.gain").unwrap();
-        assert!(!listed.default);
-        let band4 = get("out4.peq.4.on").unwrap();
-        assert!(band4.default);
-        assert_eq!(band4.value, Value::Int(0));
-        assert!(get("in1.gain").unwrap().default);
-        // Never reset: unit settings and channel names.
+        assert!(!get("out4.peq.1.gain").unwrap().default);
+        let sel = get("in1.input_select").unwrap();
+        assert!(sel.default);
+        assert_eq!(sel.value, Value::Int(0x21 /* Analog 1+2 */));
+        assert!(get("out4.peq.4.on").unwrap().default);
+        // Never reset: unit settings, channel names, limiter-derived comp.
         assert!(writes.iter().all(|w| !w.path.starts_with("unit.")));
         assert!(get("out4.name").is_none());
         assert!(get("out1.comp.ratio").is_none());
-        // Everything resettable is covered exactly once.
         let n = paths(m)
             .iter()
             .filter(|(p, prm)| resettable(p, prm))
             .count();
         assert_eq!(writes.len(), n);
+        // Partial: nothing added.
+        let p = Setup::from_toml("[meta]\nmode = \"partial\"\n").unwrap();
+        let mut w = Vec::new();
+        p.fill_defaults(m, &unit, &mut w);
+        assert!(w.is_empty());
     }
 
     #[test]
@@ -718,14 +761,7 @@ mod tests {
             Setup::from_toml("[in1]\ngain = \"loud\"\nmute = 3\n[out1.peq.1]\ntype = \"Wobble\"\n")
                 .unwrap();
         let (writes, issues) = s.resolve(&SBD44_D4);
-        // Only defaults for the unlisted parameters; the bad entries are skipped
-        // and not reset either.
-        assert!(writes.iter().all(|w| w.default));
-        assert!(
-            !writes
-                .iter()
-                .any(|w| w.path == "in1.gain" || w.path == "in1.mute")
-        );
+        assert!(writes.is_empty());
         assert_eq!(issues.len(), 3);
     }
 

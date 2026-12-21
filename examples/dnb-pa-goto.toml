@@ -11,8 +11,6 @@ model = "1_10_51"   # Sinbosen D4-3500 (ALLDSP SBD44 + D4)
 
 # ---- inputs -------------------------------------------------------------
 [in1]
-input_select = "Analog 1+2"   # tuned-on state
-link = true   # tuned-on state
 mute = false
 [in1.peq.1]
 type = "Low shelf"
@@ -28,7 +26,6 @@ q = 5.4
 on = true
 
 [in2]
-input_select = "Dante 3"   # tuned-on state
 mute = false
 [in2.peq.1]
 type = "Low shelf"
@@ -44,13 +41,8 @@ q = 5.4
 on = true
 
 [in3]
-gain = -48.0   # tuned-on state
-input_select = "Dante 1"   # tuned-on state
-link = true   # tuned-on state
 mute = true
 [in4]
-gain = -48.0   # tuned-on state
-input_select = "Dante 2"   # tuned-on state
 mute = true
 
 # ---- routing: In 1 and In 2 to every output at -6 dB -----------------------
@@ -77,6 +69,7 @@ in4 = -48.0
 
 # ---- Out 1: Sub -------------------------------------------------------------
 [out1]
+link = false        # the unit's empty preset links Out 1+2 and Out 3+4
 gain = -3.0
 invert = false
 delay = 0.0
@@ -99,7 +92,6 @@ threshold = 3.0
 release = 300
 attack = 5
 [out1.blc.1]
-type = "Full range"   # tuned-on state
 threshold = 1.0
 ratio = 10.0
 attack = 3500
@@ -135,7 +127,6 @@ threshold = 0.2
 release = 150
 attack = 5
 [out2.blc.1]
-type = "Full range"   # tuned-on state
 threshold = -2.8
 ratio = 10.0
 attack = 1100
@@ -143,6 +134,7 @@ release = 2200
 
 # ---- Out 3: Tops LF ---------------------------------------------------------
 [out3]
+link = false
 gain = 3.0
 invert = true
 delay = 4.12
@@ -171,7 +163,6 @@ threshold = 1.0
 release = 80
 attack = 4          # 4 is displayed as "0 ms"
 [out3.blc.1]
-type = "Full range"   # tuned-on state
 threshold = -2.0
 ratio = 10.0
 attack = 600
@@ -211,188 +202,7 @@ threshold = -2.0
 release = 50
 attack = 4
 [out4.blc.1]
-type = "Full range"   # tuned-on state
 threshold = -5.0
 ratio = 10.0
 attack = 100
 release = 200
-
-# ---- carried over from the amp state the system was tuned on (2026-12-21 backup) ----
-# Input routing, links and the band-limited compressor types/enables: the model defaults
-# differ (e.g. blc type "Band" 1 kHz would turn the RMS protection into a 1 kHz band compressor).
-[in1.blc.1]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in1.blc.2]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in1.blc.3]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in1.blc.4]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in1.hpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in1.limiter]
-attack = 4.0   # tuned-on state
-[in1.lpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in2.blc.1]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in2.blc.2]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in2.blc.3]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in2.blc.4]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in2.hpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in2.limiter]
-attack = 4.0   # tuned-on state
-[in2.lpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in3.blc.1]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in3.blc.2]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in3.blc.3]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in3.blc.4]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in3.hpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in3.limiter]
-attack = 4.0   # tuned-on state
-[in3.lpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in4.blc.1]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in4.blc.2]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in4.blc.3]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in4.blc.4]
-attack = 50.0   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[in4.hpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[in4.limiter]
-attack = 4.0   # tuned-on state
-[in4.lpf]
-type = "Linkwitz-Riley 24"   # tuned-on state
-[out1.blc.2]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out1.blc.3]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out1.blc.4]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out2.blc.2]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out2.blc.3]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out2.blc.4]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out3.blc.2]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out3.blc.3]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out3.blc.4]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out4.blc.2]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out4.blc.3]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state
-[out4.blc.4]
-attack = 50.0   # tuned-on state
-on = false   # tuned-on state
-ratio = 5.0   # tuned-on state
-release = 50.0   # tuned-on state
-type = "Full range"   # tuned-on state

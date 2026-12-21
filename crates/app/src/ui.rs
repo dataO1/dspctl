@@ -2929,12 +2929,85 @@ impl App {
             self.confirm("Cannot apply setup", &text, "Close", false, |_| {});
             return;
         }
+        let Some(h) = self.handle.clone() else { return };
+        let warnings: Vec<dspctl_proto::setup::Issue> = warnings.into_iter().cloned().collect();
+        let name = setup.name.clone();
+        if setup.partial {
+            self.load_setup_compare(fname, name, writes, warnings);
+            return;
+        }
+        // Complete setup: unlisted parameters go back to this unit's own
+        // defaults, learned from the unit once per model and firmware.
+        let dir = dspctl_client::defaults::cache_dir();
+        backend::spawn(
+            async move { dspctl_client::defaults::cached(&h, &dir).await },
+            move |r| {
+                with_app(|a| {
+                    a.tick();
+                    match r {
+                        Ok(Some(d)) => {
+                            let mut writes = writes;
+                            setup.fill_defaults(a.model(), &d, &mut writes);
+                            a.load_setup_compare(fname, name, writes, warnings);
+                        }
+                        Ok(None) => {
+                            let text = format!(
+                                "\"{fname}\" is a complete setup: everything it does not list goes back to \
+                                 this unit's own defaults, which are not known yet.\n\nLearning them loads the \
+                                 unit's empty preset once, so the sound changes until the setup is applied. \
+                                 They are then saved for this model and firmware."
+                            );
+                            a.confirm(
+                                "Learn this unit's defaults?",
+                                &text,
+                                "Learn",
+                                true,
+                                move |app| app.learn_defaults_then_load(path),
+                            );
+                        }
+                        Err(e) => {
+                            a.toast(format!("Could not check the unit's defaults: {e}"), true)
+                        }
+                    }
+                })
+            },
+        );
+    }
+
+    fn learn_defaults_then_load(&mut self, path: PathBuf) {
+        let Some(h) = self.handle.clone() else { return };
+        let dir = dspctl_client::defaults::cache_dir();
+        self.toast(
+            "Loading the unit's empty preset to learn its defaults…",
+            false,
+        );
+        backend::spawn(
+            async move { dspctl_client::defaults::learn(&h, &dir).await },
+            move |r| {
+                with_app(|a| {
+                    a.tick();
+                    match r {
+                        Ok(_) => a.load_setup_path(path),
+                        Err(e) => {
+                            a.toast(format!("Learning the unit's defaults failed: {e}"), true)
+                        }
+                    }
+                })
+            },
+        );
+    }
+
+    fn load_setup_compare(
+        &mut self,
+        fname: String,
+        name: Option<String>,
+        writes: Vec<dspctl_proto::setup::Write>,
+        warnings: Vec<dspctl_proto::setup::Issue>,
+    ) {
         // Values can have changed on the unit (front panel, other clients):
         // re-read everything the file touches before computing the diff.
         let Some(h) = self.handle.clone() else { return };
         let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
-        let warnings: Vec<dspctl_proto::setup::Issue> = warnings.into_iter().cloned().collect();
-        let name = setup.name.clone();
         self.toast("Reading the unit's current values to compare…", false);
         backend::spawn(async move { h.read_wait(&keys).await }, move |r| {
             with_app(|a| {
