@@ -9,6 +9,10 @@
 # usbmuxd; the phone unlocked and trusting this computer. The first run asks
 # for the Apple ID (`plumesign account login`); it is remembered afterwards.
 set -euo pipefail
+# Anisette (Apple device-identity) server. The default in plumesign
+# (mac-ani.jkcoxson.com) got HTTP 503 from Apple's login on 2026-12-21;
+# needs a plumesign with the PLUME_ANISETTE_URL patch (dotfiles build).
+export PLUME_ANISETTE_URL=${PLUME_ANISETTE_URL:-https://ani.iloader.app}
 repo=dataO1/dspctl
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -25,9 +29,11 @@ fi
 echo "IPA: $ipa"
 
 if ! plumesign account list 2>/dev/null | grep -q '@'; then
-  echo "No Apple ID saved yet: logging in. The password (and a 2FA code) is asked next."
+  echo "No Apple ID saved yet: logging in (a 2FA code is asked next)."
   read -r -p "Apple ID email: " apple_id
-  plumesign account login -u "$apple_id"
+  read -r -s -p "Apple ID password (hidden): " apple_pw; echo
+  plumesign account login -u "$apple_id" -p "$apple_pw"
+  unset apple_pw
 fi
 
 plumesign sign --package "$ipa" --apple-id --register-and-install
