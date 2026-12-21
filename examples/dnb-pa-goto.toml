@@ -10,7 +10,14 @@ name = "DnB GoTo"
 model = "1_10_51"   # Sinbosen D4-3500 (ALLDSP SBD44 + D4)
 
 # ---- inputs -------------------------------------------------------------
+# In 1 = mixer on analog inputs 1+2 (summed to mono by the unit), -10 dB.
+# In 2 = Mesh via the Fosi headphone amp on analog inputs 3+4 (summed), 0 dB:
+#        the Fosi is quieter than a mixer's line out.
+# Unlinked so the two gains can differ (the unit's empty preset links In 1+2).
 [in1]
+input_select = "Analog 1+2"
+link = false
+gain = -10.0
 mute = false
 [in1.peq.1]
 type = "Low shelf"
@@ -26,6 +33,8 @@ q = 5.4
 on = true
 
 [in2]
+input_select = "Analog 3+4"
+gain = 0.0
 mute = false
 [in2.peq.1]
 type = "Low shelf"
@@ -45,7 +54,7 @@ mute = true
 [in4]
 mute = true
 
-# ---- routing: In 1 and In 2 to every output at -6 dB -----------------------
+# ---- routing: In 1 (mixer) and In 2 (Mesh) to every output at -6 dB ---------
 [out1.mixer]
 in1 = -6.0
 in2 = -6.0
@@ -98,6 +107,12 @@ attack = 3500
 release = 7000
 
 # ---- Out 2: Kick ------------------------------------------------------------
+[out1.blc.2]
+on = false          # unused (unit default: on at +24 dB = inactive)
+[out1.blc.3]
+on = false
+[out1.blc.4]
+on = false
 [out2]
 gain = -2.5
 invert = false
@@ -133,6 +148,12 @@ attack = 1100
 release = 2200
 
 # ---- Out 3: Tops LF ---------------------------------------------------------
+[out2.blc.2]
+on = false          # unused (unit default: on at +24 dB = inactive)
+[out2.blc.3]
+on = false
+[out2.blc.4]
+on = false
 [out3]
 link = false
 gain = 3.0
@@ -169,6 +190,12 @@ attack = 600
 release = 1200
 
 # ---- Out 4: Tops HF ---------------------------------------------------------
+[out3.blc.2]
+on = false          # unused (unit default: on at +24 dB = inactive)
+[out3.blc.3]
+on = false
+[out3.blc.4]
+on = false
 [out4]
 gain = 4.9
 invert = true
@@ -206,3 +233,9 @@ threshold = -5.0
 ratio = 10.0
 attack = 100
 release = 200
+[out4.blc.2]
+on = false          # unused (unit default: on at +24 dB = inactive)
+[out4.blc.3]
+on = false
+[out4.blc.4]
+on = false
