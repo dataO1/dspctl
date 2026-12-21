@@ -24,6 +24,9 @@ jobs:
         with:
           targets: aarch64-apple-ios
       - name: Build
+        # Match Info.plist MinimumOSVersion; Skia's prebuilt objects need >= 14.
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: cargo build --release -p dspctl-app --target aarch64-apple-ios
       - name: Bundle (unsigned)
         run: packaging/ios/bundle.sh target/aarch64-apple-ios/release/dspctl-app dist

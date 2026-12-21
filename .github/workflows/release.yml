@@ -33,6 +33,9 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Build
+        # Match Info.plist MinimumOSVersion; Skia's prebuilt objects need >= 14.
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: cargo build --release -p dspctl-app --target aarch64-apple-ios
       - name: Bundle
         run: |
