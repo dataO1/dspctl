@@ -23,7 +23,7 @@ use crate::{Discovered, Error, Result, model_for};
 /// completes in about one probe timeout.
 const PROBE_CONCURRENCY: usize = 256;
 /// Per-host probe timeout during [`discover`] (connect + reply).
-const SCAN_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+const SCAN_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Connect, send exactly [`discovery_probe`], read one 42-byte announcement,
 /// close. Every failure is returned as an error; nothing else is ever sent.
