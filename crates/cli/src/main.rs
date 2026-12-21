@@ -161,6 +161,8 @@ enum PresetOp {
     List,
     /// Recall preset N.
     Recall { n: u8 },
+    /// Show the power-on preset, or set it: 1-100, or `last` for "last setting".
+    Startup { n: Option<String> },
     /// Store current settings into slot N.
     Store {
         n: u8,
@@ -567,6 +569,41 @@ async fn main() -> Result<()> {
                         if !name.is_empty() && name != "Empty" && name != "Empty Preset" {
                             println!("{:>3}  {name}", k.channel);
                         }
+                    }
+                }
+                PresetOp::Startup { n } => {
+                    let k = dspctl_client::session::STARTUP_PRESET;
+                    read_and_wait(&h, &[k]).await?;
+                    let cur = h
+                        .state()
+                        .int(&k)
+                        .ok_or_else(|| anyhow!("startup preset not read"))?;
+                    let show = |v: i64| match v & 0xFF {
+                        252 => "last setting".to_string(),
+                        s => format!("preset {s}"),
+                    };
+                    if let Some(n) = n {
+                        let slot: i64 = match n.as_str() {
+                            "last" => 252,
+                            _ => n
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|v| (1..=100).contains(v))
+                                .ok_or_else(|| anyhow!("use 1-100 or `last`"))?,
+                        };
+                        let new = (cur & !0xFF) | slot;
+                        let echoed = h.set_confirmed(k, Value::Int(new)).await?;
+                        println!(
+                            "startup: {} (was {})",
+                            show(echoed.as_int().unwrap_or(new)),
+                            show(cur)
+                        );
+                    } else {
+                        println!(
+                            "startup: {} ({} read-only presets)",
+                            show(cur),
+                            (cur >> 8) & 0xFF
+                        );
                     }
                 }
                 PresetOp::Recall { n } => {

@@ -67,7 +67,7 @@ is printed. The output limiter threshold never exceeds the factory +12.6 dB.
 | `params [channel]` | List parameters (offline) |
 | `get <path or prefix>...` / `get all` | Read values |
 | `set <path> <value>` | Write one value and print what the unit confirmed |
-| `preset list` / `preset recall N` / `preset store N [--name X]` | Preset slots 1-100 on the unit |
+| `preset list` / `preset recall N` / `preset store N [--name X]` / `preset startup [N\|last]` | Preset slots 1-100; `startup` shows or sets the power-on preset |
 | `setup template` / `export` / `validate` / `diff` / `apply` | Setup files (section 4) |
 | `dump [--presets] [-o file.json]` / `restore file.json --yes` | Raw full backup in wire units |
 | `command standby\|wake\|locate` | Unit commands |
