@@ -57,7 +57,13 @@ impl Registry {
 /// Whether a fader over this parameter should be logarithmic.
 pub fn is_log(def: &ParamDef) -> bool {
     match def.kind {
-        Kind::Number { min, max, log, .. } => log || (min > 0 && max / min.max(1) >= 100),
+        Kind::Number {
+            min,
+            max,
+            log,
+            unit,
+            ..
+        } => log || unit == Unit::Q || (min > 0 && max / min.max(1) >= 100),
         _ => false,
     }
 }
@@ -135,6 +141,24 @@ pub fn raw_of_frac(def: &ParamDef, frac: f64) -> i64 {
     snap(def, raw)
 }
 
+/// Like [`raw_of_frac`], but `fine` keeps the full wire resolution
+/// (e.g. 0.01 dB instead of 0.1 dB).
+pub fn raw_of_frac_res(def: &ParamDef, frac: f64, fine: bool) -> i64 {
+    if !fine {
+        return raw_of_frac(def, frac);
+    }
+    let Some((min, max)) = range(def) else {
+        return def.default;
+    };
+    let f = frac.clamp(0.0, 1.0);
+    let raw = if is_log(def) {
+        min as f64 * (max as f64 / min as f64).powf(f)
+    } else {
+        min as f64 + f * (max - min) as f64
+    };
+    (raw.round() as i64).clamp(min, max)
+}
+
 /// One step up (`dir > 0`) or down.
 pub fn nudge(def: &ParamDef, raw: i64, dir: i32) -> i64 {
     let Kind::Number {
@@ -158,16 +182,14 @@ pub fn nudge(def: &ParamDef, raw: i64, dir: i32) -> i64 {
         if n == raw { lin(1) } else { n }
     };
     let n = match unit {
-        Unit::Db => lin((50.0 * scale / 100.0).max(1.0) as i64),
-        Unit::Hz => mul(2f64.powf(1.0 / 12.0)),
-        Unit::Q => {
-            if raw < 30 || (!up && raw <= 30) {
-                lin(1)
-            } else {
-                mul(1.1)
-            }
+        // Channel and mixer gain 0.5 dB, EQ gain and thresholds 0.1 dB.
+        Unit::Db if matches!(def.struct_id, StructId::GAIN | StructId::MIXER) => {
+            lin((50.0 * scale / 100.0).max(1.0) as i64)
         }
-        Unit::Ms if scale >= 1000.0 => lin(100),
+        Unit::Db => lin((10.0 * scale / 100.0).max(1.0) as i64),
+        Unit::Hz => mul(2f64.powf(1.0 / 12.0)),
+        Unit::Q => lin(1),
+        Unit::Ms if scale >= 1000.0 => lin(10),
         Unit::Ms => mul(1.2),
         Unit::Minutes => lin(60000),
         Unit::Ratio => {
@@ -204,6 +226,18 @@ pub fn parse_entry(def: &ParamDef, s: &str) -> Result<i64, String> {
             _ => min,
         });
     }
+    // "1k2" = 1.2k
+    let t = match t.split_once('k') {
+        Some((a, b))
+            if !a.is_empty()
+                && !b.is_empty()
+                && b.chars().all(|c| c.is_ascii_digit())
+                && a.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            format!("{a}.{b}k")
+        }
+        _ => t,
+    };
     let num_end = t
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
         .unwrap_or(t.len());
@@ -251,7 +285,7 @@ pub fn display(def: &ParamDef, key: &Key, raw: i64) -> String {
     let p = |d: &ParamDef| std::ptr::eq(def, d);
     if let Kind::Number { scale, unit, .. } = def.kind {
         if p(&model::GAIN) && raw <= -4800 {
-            return "Mute".into();
+            return "Off".into();
         }
         if p(&model::MIXER) && raw <= -4800 {
             return "off".into();
@@ -270,6 +304,14 @@ pub fn display(def: &ParamDef, key: &Key, raw: i64) -> String {
         }
         if unit == Unit::Hz {
             return fmt_hz(raw as f64 / scale);
+        }
+        if unit == Unit::Ms && scale < 1000.0 {
+            let ms = raw as f64 / scale;
+            return if ms >= 1000.0 {
+                format!("{:.1} s", ms / 1000.0)
+            } else {
+                format!("{ms:.0} ms")
+            };
         }
         if unit == Unit::Ms && scale >= 1000.0 {
             return format!("{:.2} ms", raw as f64 / scale);
@@ -343,6 +385,9 @@ mod tests {
     #[test]
     fn entry() {
         assert_eq!(parse_entry(&PEQ_FREQ, "2.5k"), Ok(2500));
+        assert_eq!(parse_entry(&PEQ_FREQ, "1k2"), Ok(1200));
+        assert_eq!(parse_entry(&PEQ_FREQ, "1200"), Ok(1200));
+        assert_eq!(parse_entry(&PEQ_FREQ, "1.2k"), Ok(1200));
         assert_eq!(parse_entry(&PEQ_FREQ, "100 Hz"), Ok(100));
         assert_eq!(parse_entry(&GAIN, "-3,5 dB"), Ok(-350));
         assert_eq!(parse_entry(&GAIN, "99"), Ok(1200));
@@ -354,7 +399,7 @@ mod tests {
     #[test]
     fn displays() {
         let k = Key::new(StructId::GAIN, MemberId::GAIN, 0, 0);
-        assert_eq!(display(&GAIN, &k, -4800), "Mute");
+        assert_eq!(display(&GAIN, &k, -4800), "Off");
         assert_eq!(display(&GAIN, &k, -350), "-3.5 dB");
         assert_eq!(display(&PEQ_FREQ, &k, 2500), "2.50 kHz");
         assert_eq!(sw_version(0x040000), "4.0.0");

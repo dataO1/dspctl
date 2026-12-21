@@ -47,6 +47,7 @@ export component Card inherits Rectangle {
     VerticalLayout {
         padding: Theme.compact ? 10px : 12px;
         spacing: 8px;
+        alignment: start;
         if root.title != "": Text {
             text: root.title;
             color: Theme.dim;
@@ -78,116 +79,376 @@ export component Badge inherits Rectangle {
     }
 }
 
-// Value field: drag horizontally to change a number (relative, no jumps),
-// tap to type a value or pick an option. No mouse-wheel edits: scrolling
-// the page over a field must never change a value.
-export component ValueBox inherits Rectangle {
+// ---- parameter widgets --------------------------------------------------------
+// All widgets take a PV and report edits through Api. Values never change
+// on a plain tap: numbers change by dragging (relative, from where you
+// pressed), by typing (tap), or by mouse wheel only after the field was
+// clicked and while the pointer stays over it.
+
+/// On/off switch (~44x24 pill). With `glyph` it renders as a small
+/// glyph button instead (e.g. "Ø" for polarity).
+export component ToggleSwitch inherits Rectangle {
     in property <PV> pv;
-    in property <length> drag-span: 320px;
-    in property <bool> centered: true;
-    in property <length> font-size: Theme.font;
+    in property <color> on-color: Theme.accent;
+    in property <string> glyph: "";
+    property <bool> on: root.pv.known && root.pv.value > 0.5;
     property <bool> editable: root.pv.enabled && root.pv.known;
-    property <bool> dragging: false;
-    property <float> start-frac: 0;
-    min-height: Theme.touch;
-    min-width: 52px;
-    border-radius: 5px;
-    clip: true;
-    background: Theme.field;
-    border-width: 1px;
-    border-color: root.dragging ? Theme.accent : ta.has-hover && root.editable ? Theme.dim : Theme.border;
+    width: root.glyph != "" ? (Theme.compact ? 48px : 44px) : (Theme.compact ? 52px : 48px);
+    height: Theme.touch;
     opacity: root.pv.enabled ? 1.0 : 0.4;
-    if root.pv.kind == 0 && root.pv.known: Rectangle {
-        x: 0;
-        y: 0;
-        height: parent.height;
-        width: parent.width * clamp(root.pv.frac, 0, 1);
-        background: Theme.accent.with-alpha(root.dragging ? 0.38 : 0.22);
+    if root.glyph == "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Theme.compact ? 48px : 44px;
+        height: Theme.compact ? 28px : 24px;
+        border-radius: self.height / 2;
+        background: !root.pv.known ? Theme.panel2 : root.on ? root.on-color : #3a404c;
+        border-width: 1px;
+        border-color: ta.has-hover && root.editable ? Theme.dim : transparent;
+        Rectangle {
+            width: parent.height - 6px;
+            height: parent.height - 6px;
+            y: 3px;
+            x: root.on ? parent.width - self.width - 3px : 3px;
+            border-radius: self.height / 2;
+            background: #ffffff;
+            animate x { duration: 90ms; }
+        }
     }
-    if root.pv.kind == 2 && root.editable: Text {
-        x: parent.width - 14px;
-        text: "▾";
-        color: Theme.dim;
-        font-size: Theme.small;
-        vertical-alignment: center;
-        height: parent.height;
-    }
-    Text {
-        x: 6px;
-        width: parent.width - 12px - (root.pv.kind == 2 ? 10px : 0px);
-        height: parent.height;
-        text: root.pv.known ? root.pv.text : "—";
-        color: root.pv.known ? Theme.text : Theme.dim;
-        font-size: root.font-size;
-        horizontal-alignment: root.centered ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
-        vertical-alignment: center;
-        overflow: elide;
+    if root.glyph != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: Theme.compact ? 34px : 28px;
+        border-radius: 6px;
+        background: root.on ? root.on-color : Theme.panel2;
+        border-width: 1px;
+        border-color: root.on ? root.on-color.brighter(0.2) : ta.has-hover && root.editable ? Theme.dim : Theme.border;
+        Text {
+            text: root.glyph;
+            color: root.on ? #ffffff : Theme.text;
+            font-size: Theme.font;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
     ta := TouchArea {
         enabled: root.editable;
-        mouse-cursor: root.pv.kind == 0 ? ew-resize : pointer;
+        mouse-cursor: pointer;
+        clicked => {
+            Api.toggle(root.pv.id);
+        }
+    }
+}
+
+/// Compact numeric field: drag (horizontal or vertical, shift = fine),
+/// tap to type, wheel after a click. Log/linear mapping is done in Rust.
+export component NumberField inherits Rectangle {
+    in property <PV> pv;
+    in property <length> font-size: Theme.font;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    property <bool> dragging: false;
+    property <bool> fine: false;
+    // Only the last clicked/dragged field takes mouse-wheel steps, and only
+    // while the pointer is over it: scrolling the page never edits values.
+    property <bool> armed: Ui.armed-id == root.pv.id;
+    property <float> start-frac: 0;
+    width: 100px;
+    height: Theme.touch;
+    border-radius: 5px;
+    background: root.dragging ? Theme.panel3 : Theme.field;
+    border-width: 1px;
+    border-color: root.dragging || (root.armed && ta.has-hover) ? Theme.accent : ta.has-hover && root.editable ? Theme.dim : Theme.border;
+    opacity: root.pv.enabled ? 1.0 : 0.4;
+    Text {
+        x: 4px;
+        width: parent.width - 8px;
+        height: parent.height;
+        text: root.pv.known ? root.pv.text : "—";
+        color: !root.pv.known ? Theme.dim : root.pv.tone == 1 ? #ffb36b : root.pv.tone == 2 ? #7fc4ff : Theme.text;
+        font-size: root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    pending := Timer {
+        interval: 280ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Ui.activate(root.pv);
+        }
+    }
+    ta := TouchArea {
+        enabled: root.editable;
+        mouse-cursor: ns-resize;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 root.dragging = false;
                 root.start-frac = root.pv.frac;
-            }
-            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                if (root.dragging) {
-                    Api.graph-release();
-                }
+                root.fine = e.modifiers.shift;
+                Ui.armed-id = root.pv.id;
             }
         }
         moved => {
-            if (root.pv.kind == 0) {
-                if (!root.dragging && abs(self.mouse-x - self.pressed-x) > 8px) {
-                    root.dragging = true;
-                }
-                if (root.dragging) {
-                    Api.set-frac(root.pv.id, clamp(root.start-frac + (self.mouse-x - self.pressed-x) / root.drag-span, 0, 1));
-                }
+            if (!root.dragging && abs((self.mouse-x - self.pressed-x) - (self.mouse-y - self.pressed-y)) > 6px) {
+                root.dragging = true;
+            }
+            if (root.dragging) {
+                Api.set-frac(root.pv.id, clamp(root.start-frac + ((self.mouse-x - self.pressed-x) - (self.mouse-y - self.pressed-y)) / (root.fine ? 1600px : 220px), 0, 1), root.fine);
             }
         }
         clicked => {
             if (!root.dragging) {
-                Ui.activate(root.pv);
+                if (root.pv.resettable) {
+                    pending.running = true;
+                } else {
+                    Ui.activate(root.pv);
+                }
             }
             root.dragging = false;
         }
-    }
-}
-
-// Bool parameter as a toggle button.
-export component Toggle inherits Btn {
-    in property <PV> pv;
-    in property <string> on-text: root.pv.label;
-    in property <string> off-text: root.pv.label;
-    text: !root.pv.known ? root.pv.label + " ?" : root.pv.value > 0.5 ? root.on-text : root.off-text;
-    active: root.pv.known && root.pv.value > 0.5;
-    enabled: root.pv.enabled && root.pv.known;
-    clicked => {
-        Api.toggle(root.pv.id);
-    }
-}
-
-// A labelled parameter row. Numbers get [-] [+] buttons beside the fader.
-export component ParamRow inherits VerticalLayout {
-    in property <PV> pv;
-    in property <bool> stacked: Theme.compact;
-    in property <length> label-width: 120px;
-    spacing: 3px;
-    if root.stacked: HorizontalLayout {
-        spacing: 6px;
-        Text {
-            text: root.pv.label;
-            color: Theme.dim;
-            font-size: Theme.small;
-            vertical-alignment: center;
-            overflow: elide;
+        double-clicked => {
+            pending.running = false;
+            if (root.pv.resettable) {
+                Api.reset(root.pv.id);
+            }
+        }
+        scroll-event(e) => {
+            if (root.armed && root.editable && self.has-hover) {
+                Api.nudge(root.pv.id, e.delta-y > 0 ? 1 : -1);
+                return accept;
+            }
+            return reject;
         }
     }
+}
+
+/// Horizontal gain fader with dB ticks. Relative drag (a tap never moves
+/// it), double-click = 0 dB, tap the readout to type.
+export component Fader inherits Rectangle {
+    in property <PV> pv;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    property <bool> dragging: false;
+    property <bool> fine: false;
+    property <float> start-frac: 0;
+    property <length> readout-w: 70px;
+    property <length> tx: 8px;
+    property <length> tw: root.width - root.readout-w - 22px;
+    property <float> f: root.pv.known ? clamp(root.pv.frac, 0, 1) : 0;
+    min-width: 170px;
+    height: Theme.compact ? 46px : 40px;
+    opacity: root.pv.enabled ? 1.0 : 0.4;
+    Rectangle {
+        x: root.tx;
+        y: 9px;
+        width: root.tw;
+        height: 6px;
+        border-radius: 3px;
+        background: #07090c;
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+    Rectangle {
+        x: root.tx;
+        y: 9px;
+        width: root.tw * root.f;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent.with-alpha(0.55);
+    }
+    for t in [-48, -24, -12, -6, 0, 6, 12]: Rectangle {
+        visible: t >= root.pv.min - 0.01 && t <= root.pv.max + 0.01;
+        x: root.tx + root.tw * (t - root.pv.min) / max(0.001, root.pv.max - root.pv.min);
+        y: 17px;
+        width: 1px;
+        height: 4px;
+        background: t == 0 ? Theme.text : Theme.dim;
+    }
+    for t in [-48, -24, -12, -6, 0, 6, 12]: Text {
+        visible: t >= root.pv.min - 0.01 && t <= root.pv.max + 0.01;
+        x: root.tx + root.tw * (t - root.pv.min) / max(0.001, root.pv.max - root.pv.min) - 12px;
+        y: 22px;
+        width: 24px;
+        text: t > 0 ? "+" + t : t == -48 ? "off" : t;
+        color: Theme.dim;
+        font-size: 9px;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        x: root.tx + root.tw * root.f - 7px;
+        y: 3px;
+        width: 14px;
+        height: 18px;
+        border-radius: 3px;
+        visible: root.pv.known;
+        background: root.dragging ? #ffffff : #d6dbe3;
+        border-width: 1px;
+        border-color: #00000080;
+    }
+    TouchArea {
+        x: 0;
+        width: root.tx + root.tw + 8px;
+        enabled: root.editable;
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dragging = false;
+                root.start-frac = root.pv.frac;
+                root.fine = e.modifiers.shift;
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if (!root.dragging && abs(self.mouse-x - self.pressed-x) > 5px) {
+                root.dragging = true;
+            }
+            if (root.dragging) {
+                Api.set-frac(root.pv.id, clamp(root.start-frac + (self.mouse-x - self.pressed-x) / (root.fine ? root.tw * 8 : root.tw), 0, 1), root.fine);
+            }
+        }
+        double-clicked => {
+            Api.reset(root.pv.id);
+        }
+    }
+    Rectangle {
+        x: root.width - root.readout-w;
+        y: (Theme.compact ? 46px : 40px) / 2 - self.height / 2 - 4px;
+        width: root.readout-w;
+        height: 28px;
+        border-radius: 5px;
+        background: Theme.field;
+        border-width: 1px;
+        border-color: rta.has-hover && root.editable ? Theme.dim : Theme.border;
+        Text {
+            text: root.pv.known ? root.pv.text : "—";
+            color: Theme.text;
+            font-size: Theme.small;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        rta := TouchArea {
+            enabled: root.editable;
+            mouse-cursor: pointer;
+            clicked => {
+                Ui.activate(root.pv);
+            }
+        }
+    }
+}
+
+/// Option picker sized to its content (opens the option dialog).
+export component Combo inherits Rectangle {
+    in property <PV> pv;
+    in property <length> min-w: 140px;
+    in property <length> max-w: 180px;
+    in property <length> font-size: Theme.font;
+    property <bool> editable: root.pv.enabled && root.pv.known;
+    width: clamp(t.preferred-width + 30px, root.min-w, root.max-w);
+    height: Theme.touch;
+    border-radius: 5px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: ta.has-hover && root.editable ? Theme.dim : Theme.border;
+    opacity: root.pv.enabled ? 1.0 : 0.4;
+    t := Text {
+        x: 8px;
+        width: parent.width - 26px;
+        height: parent.height;
+        text: root.pv.known ? root.pv.text : "—";
+        color: root.pv.known ? Theme.text : Theme.dim;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: parent.width - 16px;
+        height: parent.height;
+        text: "▾";
+        color: Theme.dim;
+        font-size: Theme.small;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.editable;
+        mouse-cursor: pointer;
+        clicked => {
+            Ui.activate(root.pv);
+        }
+    }
+}
+
+/// Inline text entry; Enter writes.
+export component TextField inherits LineEdit {
+    in property <PV> pv;
+    text: root.pv.text;
+    enabled: root.pv.enabled && root.pv.known;
+    min-height: Theme.touch;
+    font-size: Theme.font;
+    accepted(t) => {
+        Api.entry-commit(root.pv.id, t);
+    }
+}
+
+/// The control for a PV, chosen by its widget type, plus secondary text.
+export component PCtl inherits HorizontalLayout {
+    in property <PV> pv;
+    in property <length> num-width: 100px;
+    in property <length> combo-min: 140px;
+    in property <length> combo-max: 180px;
+    in property <color> on-color: Theme.accent;
+    in property <string> glyph: "";
+    in property <bool> show-sub: true;
+    spacing: 6px;
+    if root.pv.widget == 0: NumberField {
+        pv: root.pv;
+        width: root.num-width;
+    }
+    if root.pv.widget == 1: ToggleSwitch {
+        pv: root.pv;
+        on-color: root.on-color;
+        glyph: root.glyph;
+    }
+    if root.pv.widget == 2 || root.pv.widget == 6: Combo {
+        pv: root.pv;
+        min-w: root.combo-min;
+        max-w: root.combo-max;
+    }
+    if root.pv.widget == 3: TextField {
+        pv: root.pv;
+        width: 170px;
+    }
+    if root.pv.widget == 4: Text {
+        text: root.pv.known ? root.pv.text : "—";
+        color: Theme.text;
+        font-size: Theme.font;
+        vertical-alignment: center;
+        min-height: Theme.touch;
+    }
+    if root.pv.widget == 5: Fader {
+        pv: root.pv;
+        horizontal-stretch: 1;
+    }
+    if root.show-sub && root.pv.sub != "": Text {
+        text: root.pv.sub;
+        color: Theme.dim;
+        font-size: Theme.small;
+        vertical-alignment: center;
+    }
+}
+
+/// Label + control on one line (label column fixed width).
+export component ParamRow inherits VerticalLayout {
+    in property <PV> pv;
+    in property <length> label-width: Theme.compact ? 104px : 130px;
+    in property <color> on-color: Theme.accent;
+    spacing: 2px;
     HorizontalLayout {
-        spacing: 6px;
-        if !root.stacked: Text {
+        spacing: 8px;
+        Text {
             width: root.label-width;
             text: root.pv.label;
             color: Theme.dim;
@@ -195,39 +456,13 @@ export component ParamRow inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.pv.kind == 1: Toggle {
+        PCtl {
             pv: root.pv;
-            on-text: "On";
-            off-text: "Off";
+            on-color: root.on-color;
+            horizontal-stretch: root.pv.widget == 5 ? 1 : 0;
+        }
+        if root.pv.widget != 5: Rectangle {
             horizontal-stretch: 1;
-        }
-        if root.pv.kind == 4: Text {
-            text: root.pv.known ? root.pv.text : "—";
-            color: Theme.text;
-            font-size: Theme.font;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            min-height: Theme.touch;
-        }
-        if root.pv.kind == 0 || root.pv.kind == 2 || root.pv.kind == 3: ValueBox {
-            pv: root.pv;
-            horizontal-stretch: 1;
-        }
-        if root.pv.kind == 0: Btn {
-            text: "−";
-            width: Theme.touch;
-            enabled: root.pv.enabled && root.pv.known;
-            clicked => {
-                Api.nudge(root.pv.id, -1);
-            }
-        }
-        if root.pv.kind == 0: Btn {
-            text: "+";
-            width: Theme.touch;
-            enabled: root.pv.enabled && root.pv.known;
-            clicked => {
-                Api.nudge(root.pv.id, 1);
-            }
         }
     }
     if root.pv.note != "": Text {
@@ -235,6 +470,38 @@ export component ParamRow inherits VerticalLayout {
         color: Theme.warn;
         font-size: Theme.small;
         wrap: word-wrap;
+    }
+}
+
+/// Small label above a control (for grids and compact rows).
+export component Field inherits VerticalLayout {
+    in property <PV> pv;
+    in property <string> label: root.pv.label;
+    in property <length> num-width: 100px;
+    in property <length> combo-min: 120px;
+    in property <length> combo-max: 170px;
+    in property <color> on-color: Theme.accent;
+    in property <string> glyph: "";
+    in property <bool> show-sub: true;
+    spacing: 2px;
+    alignment: start;
+    Text {
+        text: root.label;
+        color: Theme.dim;
+        font-size: Theme.small;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        alignment: start;
+        PCtl {
+            pv: root.pv;
+            num-width: root.num-width;
+            combo-min: root.combo-min;
+            combo-max: root.combo-max;
+            on-color: root.on-color;
+            glyph: root.glyph;
+            show-sub: root.show-sub;
+        }
     }
 }
 
@@ -410,7 +677,7 @@ export component PickDialog inherits Backdrop {
             alignment: center;
             Rectangle {
                 width: min(root.width - 32px, 380px);
-                height: min(root.height - 48px, 80px + Ui.pick-options.length * (Theme.touch + 4px));
+                height: min(root.height - 48px, 130px + Ui.pick-options.length * (Theme.touch + 4px));
                 background: Theme.panel2;
                 border-radius: 10px;
                 border-width: 1px;

@@ -241,7 +241,7 @@
             Vendor diff test   unshare -rn bash scripts/allcontrol-vs-sim.sh <allcontrol-dir> target/debug/dspctl-sim <out>
 
             Docs: README.md  docs/cli-guide.md  docs/setup-files.md  docs/protocol.md  docs/device-model.md
-            Safety: never point experiments at a live PA without --read-only first; speaker-layer writes need --installer.
+            Safety: never point experiments at a live PA without --read-only first; the output limiter is capped at +12.6 dB.
             BANNER
           '';
         };

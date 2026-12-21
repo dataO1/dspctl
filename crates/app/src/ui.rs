@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use dspctl_client::{ConnectOptions, ConnectionState, Discovered, Meters, UnitHandle};
 use dspctl_proto::key::{Key, MemberId, OUTPUT_BASE, StructId, access, filter, user};
-use dspctl_proto::model::{self, Kind, Layer, Model, ParamDef, SBD44_D4, status};
+use dspctl_proto::model::{self, Kind, Model, ParamDef, SBD44_D4, Unit, status};
 use dspctl_proto::value::Value;
 use dspctl_proto::{Announcement, CONTROL_PORT};
 use slint::{
@@ -36,6 +36,9 @@ use crate::{
 const ID_STARTUP: i32 = -10;
 const ID_PANEL_BASE: i32 = -20;
 const ID_STORE_BASE: i32 = -1000;
+const ID_COPY: i32 = -30;
+/// Ratio presets offered by the ratio picker (typed values also allowed).
+const RATIOS: [f64; 11] = [1.2, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0];
 const PANEL_BITS: [(u32, &str); 3] = [
     (status::DIM_DISPLAY, "Dim display"),
     (status::DISABLE_DISPLAY, "Display off"),
@@ -99,6 +102,15 @@ fn options_model(opts: &'static [(i64, &'static str)]) -> ModelRc<SharedString> 
     })
 }
 
+fn ratio_options() -> ModelRc<SharedString> {
+    thread_local! {
+        static R: ModelRc<SharedString> = ModelRc::new(VecModel::from(
+            RATIOS.iter().map(|r| ss(format!("{r}:1"))).chain(std::iter::once(ss("Other value…"))).collect::<Vec<_>>(),
+        ));
+    }
+    R.with(|r| r.clone())
+}
+
 fn empty_options() -> ModelRc<SharedString> {
     options_model(&[])
 }
@@ -137,7 +149,6 @@ struct Models {
     mixer_cols: Rc<VecModel<SharedString>>,
     channel_tabs: Rc<VecModel<SharedString>>,
     copy_targets: Rc<VecModel<SharedString>>,
-    ch_basic: Rc<VecModel<PV>>,
     ch_hpf: Rc<VecModel<PV>>,
     ch_lpf: Rc<VecModel<PV>>,
     ch_limiter: Rc<VecModel<PV>>,
@@ -145,7 +156,6 @@ struct Models {
     ch_blc: Rc<VecModel<PVGroup>>,
     blc_inner: Vec<Rc<VecModel<PV>>>,
     bands: Rc<VecModel<BandRow>>,
-    sel_band_params: Rc<VecModel<PV>>,
     curve_bands: Rc<VecModel<SharedString>>,
     grid_x: Rc<VecModel<GridLine>>,
     grid_y: Rc<VecModel<GridLine>>,
@@ -169,7 +179,6 @@ pub struct App {
     meters_new: bool,
     last_meters: Instant,
     conn: ConnectionState,
-    installer: bool,
     read_only: bool,
     meter_rate: i32,
     target: Option<(SocketAddr, Option<Announcement>)>,
@@ -203,7 +212,6 @@ impl App {
             mixer_cols: vm(),
             channel_tabs: vm(),
             copy_targets: vm(),
-            ch_basic: vm(),
             ch_hpf: vm(),
             ch_lpf: vm(),
             ch_limiter: vm(),
@@ -211,7 +219,6 @@ impl App {
             ch_blc: vm(),
             blc_inner: (0..SBD44_D4.blc_bands).map(|_| vm()).collect(),
             bands: vm(),
-            sel_band_params: vm(),
             curve_bands: vm(),
             grid_x: vm(),
             grid_y: vm(),
@@ -232,14 +239,12 @@ impl App {
         ui.set_mixer_cols(m.mixer_cols.clone().into());
         ui.set_channel_tabs(m.channel_tabs.clone().into());
         ui.set_copy_targets(m.copy_targets.clone().into());
-        ui.set_ch_basic(m.ch_basic.clone().into());
         ui.set_ch_hpf(m.ch_hpf.clone().into());
         ui.set_ch_lpf(m.ch_lpf.clone().into());
         ui.set_ch_limiter(m.ch_limiter.clone().into());
         ui.set_ch_comp(m.ch_comp.clone().into());
         ui.set_ch_blc(m.ch_blc.clone().into());
         ui.set_bands(m.bands.clone().into());
-        ui.set_sel_band_params(m.sel_band_params.clone().into());
         ui.set_curve_bands(m.curve_bands.clone().into());
         ui.set_grid_x(m.grid_x.clone().into());
         ui.set_grid_y(m.grid_y.clone().into());
@@ -265,7 +270,6 @@ impl App {
             meters_new: true,
             last_meters: Instant::now(),
             conn: ConnectionState::Closed,
-            installer: false,
             read_only: false,
             meter_rate: 20,
             target: None,
@@ -294,7 +298,8 @@ impl App {
 
     fn wire(w: &AppWindow) {
         let api = w.global::<Api>();
-        api.on_set_frac(|id, f| with_app(|a| a.set_frac(id, f)));
+        api.on_set_frac(|id, f, fine| with_app(|a| a.set_frac(id, f, fine)));
+        api.on_reset(|id| with_app(|a| a.reset(id)));
         api.on_nudge(|id, d| with_app(|a| a.nudge(id, d)));
         api.on_toggle(|id| with_app(|a| a.toggle(id)));
         api.on_choose(|id, i| with_app(|a| a.choose(id, i)));
@@ -305,7 +310,11 @@ impl App {
         api.on_graph_press(|x, y, w, h| with_app(|a| a.graph_press(x, y, w, h)));
         api.on_graph_drag(|x, y| with_app(|a| a.graph_drag(x, y)));
         api.on_graph_release(|| with_app(|a| a.drag = None));
-        api.on_graph_wheel(|x, y, w, h, d| with_app(|a| a.graph_wheel(x, y, w, h, d)));
+        api.on_graph_wheel(|x, y, w, h, d| {
+            let mut handled = false;
+            with_app(|a| handled = a.graph_wheel(x, y, w, h, d));
+            handled
+        });
         api.on_copy_channel(|i| with_app(|a| a.copy_channel_ask(i)));
         api.on_discover(|| with_app(|a| a.discover()));
         api.on_connect_addr(|s| with_app(|a| a.connect_str(s.to_string())));
@@ -322,7 +331,6 @@ impl App {
         api.on_apply_network(|ip, mask, dhcp| {
             with_app(|a| a.network_ask(ip.to_string(), mask.to_string(), dhcp))
         });
-        api.on_set_installer(|on| with_app(|a| a.installer_ask(on)));
         api.on_set_read_only(|on| with_app(|a| a.set_read_only(on)));
         api.on_set_meter_rate(|r| with_app(|a| a.set_meter_rate(r)));
         api.on_confirm_ok(|| {
@@ -407,7 +415,7 @@ impl App {
         self.live()
             && !self.effective_read_only()
             && !matches!(def.kind, Kind::ReadOnly | Kind::Command)
-            && (layer_of(key, def) != Layer::Speaker || self.installer)
+            && key.struct_id != StructId::COMMAND
     }
 
     fn int(&self, k: &Key) -> Option<i64> {
@@ -469,50 +477,97 @@ impl App {
     fn pv_def(&self, key: Key, def: &'static ParamDef, label: Option<&str>) -> PV {
         let known = self.values.contains_key(&key);
         let raw = self.int(&key).unwrap_or(def.default);
-        let (kind, value, frac, text, options) = match def.kind {
-            Kind::Number { scale, .. } => (
-                0,
-                (raw as f64 / scale) as f32,
-                params::frac_of(def, raw),
-                params::display(def, &key, raw),
-                empty_options(),
-            ),
-            Kind::Bool => (
-                1,
-                if raw != 0 { 1.0 } else { 0.0 },
-                0.0,
-                def.display(raw),
-                empty_options(),
-            ),
+        let is = |d: &ParamDef| std::ptr::eq(def, d);
+        let mut pv = PV {
+            id: params::encode(&key),
+            label: ss(label.unwrap_or(def.label)),
+            enabled: self.can_edit(&key, def),
+            known,
+            options: empty_options(),
+            ..Default::default()
+        };
+        match def.kind {
+            Kind::Number {
+                min,
+                max,
+                scale,
+                unit,
+                ..
+            } => {
+                pv.kind = 0;
+                pv.value = (raw as f64 / scale) as f32;
+                pv.min = (min as f64 / scale) as f32;
+                pv.max = (max as f64 / scale) as f32;
+                pv.frac = params::frac_of(def, raw);
+                pv.text = ss(params::display(def, &key, raw));
+                pv.widget = if is(&model::GAIN) || is(&model::MIXER) {
+                    5
+                } else if unit == Unit::Ratio {
+                    6
+                } else {
+                    0
+                };
+                pv.resettable = is(&model::GAIN)
+                    || is(&model::MIXER)
+                    || is(&model::PEQ_GAIN)
+                    || is(&model::COMP_GAIN);
+                if is(&model::PEQ_GAIN) || is(&model::COMP_GAIN) {
+                    pv.tone = if raw > 0 {
+                        1
+                    } else if raw < 0 {
+                        2
+                    } else {
+                        0
+                    };
+                }
+                if unit == Unit::Ratio {
+                    pv.options = ratio_options();
+                    pv.value = RATIOS
+                        .iter()
+                        .position(|r| (r * 10.0).round() as i64 == raw)
+                        .map(|i| i as f32)
+                        .unwrap_or(-1.0);
+                }
+                if unit == Unit::Ms && scale >= 1000.0 {
+                    pv.sub = ss(params::ms_to_distance_hint(raw as f64 / scale));
+                }
+                if is(&model::ALIGN_DELAY) {
+                    pv.sub = ss(format!(
+                        "{:.2} ms",
+                        raw as f64 / 100.0 / params::SPEED_OF_SOUND * 1000.0
+                    ));
+                }
+            }
+            Kind::Bool => {
+                pv.kind = 1;
+                pv.widget = 1;
+                pv.value = if raw != 0 { 1.0 } else { 0.0 };
+                pv.text = ss(def.display(raw));
+            }
             Kind::Enum(opts) => {
-                let idx = opts
+                pv.kind = 2;
+                pv.widget = 2;
+                pv.value = opts
                     .iter()
                     .position(|(v, _)| *v == raw)
                     .map(|i| i as f32)
                     .unwrap_or(-1.0);
-                (2, idx, 0.0, def.display(raw), options_model(opts))
+                pv.text = ss(def.display(raw));
+                pv.options = options_model(opts);
             }
-            Kind::Text(_) => (
-                3,
-                0.0,
-                0.0,
-                self.text(&key).unwrap_or("").to_string(),
-                empty_options(),
-            ),
-            _ => (4, raw as f32, 0.0, raw.to_string(), empty_options()),
-        };
-        PV {
-            id: params::encode(&key),
-            label: ss(label.unwrap_or(def.label)),
-            kind,
-            value,
-            frac,
-            text: ss(text),
-            options,
-            enabled: self.can_edit(&key, def),
-            known,
-            note: ss(""),
+            Kind::Text(_) => {
+                pv.kind = 3;
+                pv.widget = 3;
+                pv.text = ss(self.text(&key).unwrap_or(""));
+            }
+            _ => {
+                pv.kind = 4;
+                pv.widget = 4;
+                pv.value = raw as f32;
+                pv.text = ss(raw.to_string());
+            }
         }
+        pv
     }
 
     fn pv(&self, key: Key, label: Option<&str>) -> PV {
@@ -522,7 +577,9 @@ impl App {
                 id: params::encode(&key),
                 label: ss(label.unwrap_or("?")),
                 kind: 4,
+                widget: 4,
                 known: false,
+                options: empty_options(),
                 ..Default::default()
             },
         }
@@ -689,7 +746,6 @@ impl App {
             None => "dspctl".into(),
         };
         let ro = self.effective_read_only();
-        let installer = self.installer;
         let rate = self.meter_rate;
         let connected = self.handle.is_some();
         let sync = if self.syncing || self.conn == ConnectionState::Syncing {
@@ -702,7 +758,6 @@ impl App {
             u.set_conn_level(level);
             u.set_unit_title(ss(&title));
             u.set_read_only(ro);
-            u.set_installer(installer);
             u.set_meter_rate(rate);
             u.set_connected(connected);
             u.set_sync_text(ss(sync));
@@ -912,31 +967,16 @@ impl App {
         );
         let k = |d: &ParamDef, i: u8| Self::ck(d, ch, i);
 
-        let mut basic = vec![self.pv(k(&model::NAME, 0), Some("Name"))];
-        if !out {
-            basic.push(self.pv(k(&model::INPUT_SELECT, 0), Some("Source")));
-        }
-        basic.push(self.pv(k(&model::GAIN, 0), Some("Gain")));
-        basic.push(self.pv(k(&model::MUTE, 0), Some("Mute")));
-        basic.push(self.pv(k(&model::INVERT, 0), Some("Polarity invert")));
-        basic.push(self.pv(
+        let name_pv = self.pv(k(&model::NAME, 0), Some("Name"));
+        let source_pv = self.pv(k(&model::INPUT_SELECT, 0), Some("Source"));
+        let gain_pv = self.pv(k(&model::GAIN, 0), Some("Gain"));
+        let mute_pv = self.pv(k(&model::MUTE, 0), Some("Mute"));
+        let invert_pv = self.pv(k(&model::INVERT, 0), Some("Polarity"));
+        let delay_pv = self.pv(
             k(&model::DELAY_IN, 0),
             Some(if out { "Speaker delay" } else { "Delay" }),
-        ));
-        let delay_ms = self.raw_or_default(&k(&model::DELAY_IN, 0)) as f64 / 1000.0;
-        let mut hint = format!(
-            "Delay {delay_ms:.2} ms ≈ {} at 343 m/s (type e.g. \"120cm\" or \"4ft\" to enter a distance).",
-            params::ms_to_distance_hint(delay_ms)
         );
-        if out {
-            basic.push(self.pv(k(&model::ALIGN_DELAY, 0), Some("Alignment delay")));
-            let cm = self.raw_or_default(&k(&model::ALIGN_DELAY, 0)) as f64;
-            hint.push_str(&format!(
-                " Alignment {cm:.0} cm ≈ {:.2} ms.",
-                cm / 100.0 / params::SPEED_OF_SOUND * 1000.0
-            ));
-        }
-        sync(&self.m.ch_basic, basic);
+        let align_pv = self.pv(k(&model::ALIGN_DELAY, 0), Some("Alignment"));
 
         sync(
             &self.m.ch_hpf,
@@ -958,21 +998,20 @@ impl App {
             &self.m.ch_limiter,
             vec![
                 self.pv(k(&model::LIM_THRESHOLD_IN, 0), Some("Threshold")),
-                self.pv(k(&model::LIM_RELEASE, 0), Some("Release")),
                 self.pv(k(&model::LIM_ATTACK, 0), Some("Attack")),
+                self.pv(k(&model::LIM_RELEASE, 0), Some("Release")),
             ],
         );
         let lim_note = if out {
-            "Output limiter is capped at +12.6 dB, the factory amp-protection ceiling. dspctl never writes a higher value."
+            "Capped at +12.6 dB (factory amp protection)."
         } else {
-            "At +24 dB the input limiter is off."
+            "+24 dB = off."
         };
         sync(
             &self.m.ch_comp,
             vec![
                 self.pv(k(&model::COMP_GAIN, 0), Some("Make-up gain")),
                 self.pv(k(&model::COMP_RATIO, 0), Some("Ratio")),
-                self.pv(k(&model::LIM_ATTACK, 0), Some("Attack (= limiter)")),
                 self.pv(k(&model::COMP_RELEASE, 0), Some("Release")),
                 self.pv(k(&model::COMP_HOLD, 0), Some("Hold")),
             ],
@@ -982,10 +1021,10 @@ impl App {
             let fi = Model::BLC_PEQ_BASE + n;
             let ci = 1 + n;
             let ps = vec![
+                self.pv(k(&model::BLC_ON, fi), Some("Enable")),
                 self.pv(k(&model::BLC_TYPE, fi), Some("Filter")),
                 self.pv(k(&model::BLC_FREQ, fi), Some("Frequency")),
                 self.pv(k(&model::BLC_Q, fi), Some("Q")),
-                self.pv(k(&model::BLC_ON, fi), Some("Enable")),
                 self.pv(k(&model::BLC_THRESHOLD, ci), Some("Threshold")),
                 self.pv(k(&model::BLC_RATIO, ci), Some("Ratio")),
                 self.pv(k(&model::BLC_ATTACK, ci), Some("Attack")),
@@ -999,6 +1038,33 @@ impl App {
             });
         }
         sync(&self.m.ch_blc, groups);
+        let dyn_summary = {
+            let g = |d: &ParamDef, i: u8| self.int(&k(d, i));
+            let bands_on: Vec<String> = (0..model.blc_bands)
+                .filter(|n| {
+                    g(&model::BLC_ON, Model::BLC_PEQ_BASE + n) == Some(1)
+                        && g(&model::BLC_THRESHOLD, 1 + n).is_some_and(|t| t < 2400)
+                })
+                .map(|n| (n + 1).to_string())
+                .collect();
+            let fmt = |d: &'static ParamDef, i: u8| {
+                g(d, i)
+                    .map(|r| params::display(d, &k(d, i), r))
+                    .unwrap_or_else(|| "—".into())
+            };
+            format!(
+                "RMS comp {} · {} · rel {} / hold {} · band comps active: {}",
+                fmt(&model::COMP_GAIN, 0),
+                fmt(&model::COMP_RATIO, 0),
+                fmt(&model::COMP_RELEASE, 0),
+                fmt(&model::COMP_HOLD, 0),
+                if bands_on.is_empty() {
+                    "none".to_string()
+                } else {
+                    bands_on.join(", ")
+                }
+            )
+        };
 
         // PEQ bands and curves.
         let curve = self.channel_curve(ch);
@@ -1028,7 +1094,6 @@ impl App {
                 color: band_color(b),
             });
         }
-        let sel = rows.get(self.sel_band).cloned();
         sync(&self.m.bands, rows);
         let view = self.view;
         let pts = 240;
@@ -1095,10 +1160,6 @@ impl App {
             }
             None => (String::new(), String::new()),
         };
-        let selp = sel
-            .map(|r| vec![r.r#type, r.freq, r.q, r.gain, r.on])
-            .unwrap_or_default();
-        sync(&self.m.sel_band_params, selp);
 
         // Link and copy targets.
         let lk = Self::link_key(ch);
@@ -1126,14 +1187,38 @@ impl App {
         );
 
         let title = format!("{} · {}", ch_label(ch), self.channel_name(ch));
-        let speaker_locked = out && !self.installer;
+        let copy_pv = PV {
+            id: ID_COPY,
+            label: ss("Copy to"),
+            kind: 2,
+            widget: 2,
+            value: -1.0,
+            text: ss("Copy to…"),
+            options: ModelRc::new(VecModel::from(
+                self.copy_targets
+                    .iter()
+                    .map(|&c| ss(format!("{} ({})", ch_label(c), self.channel_name(c))))
+                    .collect::<Vec<_>>(),
+            )),
+            enabled: self.live() && !self.effective_read_only(),
+            known: true,
+            ..Default::default()
+        };
         let sel_band = self.sel_band as i32;
         let sel_ch = self.sel_ch as i32;
         self.ui(|u| {
             u.set_sel_ch(sel_ch);
             u.set_ch_output(out);
             u.set_ch_title(ss(&title));
-            u.set_delay_hint(ss(&hint));
+            u.set_ch_name(name_pv);
+            u.set_ch_source(source_pv);
+            u.set_ch_gain(gain_pv);
+            u.set_ch_mute(mute_pv);
+            u.set_ch_invert(invert_pv);
+            u.set_ch_delay(delay_pv);
+            u.set_ch_align(align_pv);
+            u.set_copy_pv(copy_pv);
+            u.set_dyn_summary(ss(&dyn_summary));
             u.set_limiter_note(ss(lim_note));
             u.set_sel_band(sel_band);
             u.set_sel_band_title(ss(&sel_title));
@@ -1143,7 +1228,6 @@ impl App {
             u.set_curve_sel(ss(&sel_path));
             u.set_ch_link(link);
             u.set_link_text(ss(&link_text));
-            u.set_speaker_locked(speaker_locked);
         });
     }
 
@@ -1231,7 +1315,8 @@ impl App {
             options: self.startup_opts.clone(),
             enabled: self.live() && !self.effective_read_only(),
             known: startup.is_some(),
-            note: ss(""),
+            widget: 2,
+            ..Default::default()
         };
         let info = if ro > 0 {
             format!("Slots 1–{ro} are read-only (factory); storing there needs Developer level.")
@@ -1385,6 +1470,7 @@ impl App {
                 id: ID_PANEL_BASE - i as i32,
                 label: ss(*label),
                 kind: 1,
+                widget: 1,
                 value: if st.is_some_and(|s| s & bit != 0) {
                     1.0
                 } else {
@@ -1498,17 +1584,18 @@ impl App {
             return;
         };
         if !self.can_edit(&key, def) {
-            if layer_of(&key, def) == Layer::Speaker && !self.installer {
-                self.toast(
-                    "Speaker-layer setting: enable installer mode in Settings to change it.",
-                    true,
-                );
-            }
             return;
         }
         if key.struct_id == StructId::LINK {
             self.link_flow(key, raw != 0);
             return;
+        }
+        // Editing a band in the table selects it (graph handle follows).
+        if key.struct_id == StructId::PEQ
+            && key.index < Model::BLC_PEQ_BASE
+            && key.channel == self.channel_at(self.sel_ch)
+        {
+            self.sel_band = key.index as usize;
         }
         if self.int(&key) == Some(raw) {
             return;
@@ -1555,14 +1642,30 @@ impl App {
         }
     }
 
-    fn set_frac(&mut self, id: i32, f: f32) {
+    fn set_frac(&mut self, id: i32, f: f32, fine: bool) {
         let Some(key) = params::decode(id) else {
             return;
         };
         let Some(def) = self.reg.def(&key) else {
             return;
         };
-        self.edit(key, params::raw_of_frac(def, f64::from(f)));
+        self.edit(key, params::raw_of_frac_res(def, f64::from(f), fine));
+    }
+
+    /// Double-click reset of gains to 0 dB.
+    fn reset(&mut self, id: i32) {
+        let Some(key) = params::decode(id) else {
+            return;
+        };
+        let Some(def) = self.reg.def(&key) else {
+            return;
+        };
+        if let Kind::Number { min, max, .. } = def.kind
+            && min <= 0
+            && max >= 0
+        {
+            self.edit(key, 0);
+        }
     }
 
     fn nudge(&mut self, id: i32, dir: i32) {
@@ -1608,12 +1711,39 @@ impl App {
             }
             return;
         }
+        if id == ID_COPY {
+            self.copy_channel_ask(idx);
+            return;
+        }
         let Some(key) = params::decode(id) else {
             return;
         };
         let Some(def) = self.reg.def(&key) else {
             return;
         };
+        if let Kind::Number {
+            unit: Unit::Ratio, ..
+        } = def.kind
+        {
+            match RATIOS.get(idx.max(0) as usize) {
+                Some(r) => self.edit(key, (r * 10.0).round() as i64),
+                None => {
+                    let cur = self
+                        .int(&key)
+                        .map(|r| params::display(def, &key, r))
+                        .unwrap_or_default();
+                    self.ui(|u| {
+                        u.set_entry_id(id);
+                        u.set_entry_title(ss("Ratio (1.2 to 25)"));
+                        u.set_entry_initial(ss(cur.trim_end_matches(":1")));
+                        u.set_entry_hint(ss("e.g. 3.5"));
+                        u.set_entry_password(false);
+                        u.set_entry_open(true);
+                    });
+                }
+            }
+            return;
+        }
         if let Some((v, _)) = params::options(def).get(idx.max(0) as usize) {
             self.edit(key, *v);
         }
@@ -1726,7 +1856,7 @@ impl App {
                 skipped += 1;
                 continue;
             };
-            if layer_of(&dk, def) == Layer::Speaker && !self.installer {
+            if !self.can_edit(&dk, def) {
                 skipped += 1;
                 continue;
             }
@@ -1754,11 +1884,7 @@ impl App {
             return;
         }
         let (ns, nd) = (ch_label(src), ch_label(dst));
-        let extra = if dst >= OUTPUT_BASE && !self.installer {
-            " Speaker-layer settings are skipped (installer mode is off)."
-        } else {
-            ""
-        };
+        let extra = "";
         self.confirm(
             &format!("Copy {ns} to {nd}?"),
             &format!("All DSP settings of {nd} (gain, mute, polarity, delay, EQ, crossover, dynamics, limiter) are replaced by those of {ns}. Name, link and routing are kept.{extra}"),
@@ -1889,12 +2015,6 @@ impl App {
                     self.drag = Some((i, bx - x, by - y));
                 } else {
                     self.drag = None;
-                    if layer_of(&fk, &model::PEQ_FREQ) == Layer::Speaker
-                        && !self.installer
-                        && !self.effective_read_only()
-                    {
-                        self.toast("Output EQ is a speaker-layer setting: enable installer mode in Settings to change it.", true);
-                    }
                 }
             }
             None => self.drag = None,
@@ -1918,11 +2038,14 @@ impl App {
         }
     }
 
-    fn graph_wheel(&mut self, x: f32, y: f32, w: f32, h: f32, dir: i32) {
-        let b = self
-            .nearest_band(f64::from(x), f64::from(y), f64::from(w), f64::from(h))
-            .map(|r| r.0)
-            .unwrap_or(self.sel_band);
+    /// Mouse wheel over the graph: changes Q only when the pointer is on a
+    /// band handle. Returns false otherwise so the page scrolls instead.
+    fn graph_wheel(&mut self, x: f32, y: f32, w: f32, h: f32, dir: i32) -> bool {
+        let Some((b, _, _)) =
+            self.nearest_band(f64::from(x), f64::from(y), f64::from(w), f64::from(h))
+        else {
+            return false;
+        };
         self.sel_band = b;
         let ch = self.channel_at(self.sel_ch);
         let qk = Self::ck(&model::PEQ_Q, ch, b as u8);
@@ -1930,6 +2053,7 @@ impl App {
             self.edit(qk, params::nudge(&model::PEQ_Q, cur, dir));
         }
         self.dirty = true;
+        true
     }
 
     // ---- devices / connection -----------------------------------------------
@@ -2028,7 +2152,6 @@ impl App {
     fn connect_to(&mut self, s: String, ann: Option<Announcement>) {
         self.disconnect(false);
         let opts = ConnectOptions {
-            installer_mode: self.installer,
             read_only: self.read_only,
             ..Default::default()
         };
@@ -2361,17 +2484,12 @@ impl App {
         writes: Vec<dspctl_proto::setup::Write>,
         warnings: Vec<dspctl_proto::setup::Issue>,
     ) {
-        // Only values that differ from the unit; speaker layer needs installer mode.
+        // Only values that differ from the unit.
         let mut apply = Vec::new();
         let mut changes = Vec::new();
-        let mut speaker = 0;
         for w in writes {
             let k = w.param.key;
             if self.values.get(&k) == Some(&w.value) {
-                continue;
-            }
-            if layer_of(&k, w.param.def) == Layer::Speaker && !self.installer {
-                speaker += 1;
                 continue;
             }
             let show = |v: Option<&Value>| match v {
@@ -2399,9 +2517,6 @@ impl App {
         }
         if changes.len() > 12 {
             text.push_str(&format!("\n… and {} more", changes.len() - 12));
-        }
-        if speaker > 0 {
-            text.push_str(&format!("\n\n{speaker} speaker-layer value(s) are skipped: enable installer mode in Settings to apply them."));
         }
         if !warnings.is_empty() {
             text.push_str("\n\nWarnings:");
@@ -2567,36 +2682,6 @@ impl App {
 
     // ---- settings ---------------------------------------------------------------
 
-    fn installer_ask(&mut self, on: bool) {
-        if on {
-            self.confirm(
-                "Enable installer mode?",
-                "Installer mode unlocks speaker-protection settings: output crossover, output EQ, output limiter, speaker delay and polarity. Wrong values can destroy loudspeakers or overload the amplifier. Continue only if you know the speaker system's specification.",
-                "Enable",
-                true,
-                |app| app.set_installer(true),
-            );
-        } else {
-            self.set_installer(false);
-        }
-    }
-
-    fn set_installer(&mut self, on: bool) {
-        self.installer = on;
-        self.dirty = true;
-        if self.handle.is_some() {
-            self.toast(
-                if on {
-                    "Installer mode on. Reconnecting with speaker-layer writes allowed…"
-                } else {
-                    "Installer mode off. Reconnecting…"
-                },
-                false,
-            );
-            self.reconnect();
-        }
-    }
-
     fn set_read_only(&mut self, on: bool) {
         self.read_only = on;
         self.dirty = true;
@@ -2622,8 +2707,6 @@ impl App {
         self.dirty = true;
     }
 }
-
-pub use dspctl_proto::model::layer_of;
 
 fn skipped_note(n: usize) -> String {
     if n > 0 {
@@ -2678,21 +2761,6 @@ mod tests {
             rt.block_on(resolve("localhost")).unwrap().port(),
             CONTROL_PORT
         );
-    }
-
-    #[test]
-    fn output_speaker_layer() {
-        let k = Key::new(StructId::PEQ, MemberId::GAIN, 128, 3);
-        assert_eq!(layer_of(&k, &model::PEQ_GAIN), Layer::Speaker);
-        let k = Key::new(StructId::PEQ, MemberId::GAIN, 0, 3);
-        assert_eq!(layer_of(&k, &model::PEQ_GAIN), Layer::Admin);
-        let k = Key::new(StructId::HPF, MemberId::FREQ, 129, 0);
-        assert_eq!(layer_of(&k, &model::HPF_FREQ), Layer::Speaker);
-        // Output compressors protect the speakers too.
-        let k = Key::new(StructId::COMPRESSOR, MemberId::THRESHOLD, 128, 1);
-        assert_eq!(layer_of(&k, &model::BLC_THRESHOLD), Layer::Speaker);
-        let k = Key::new(StructId::COMPRESSOR, MemberId::THRESHOLD, 0, 1);
-        assert_eq!(layer_of(&k, &model::BLC_THRESHOLD), Layer::Admin);
     }
 
     #[test]

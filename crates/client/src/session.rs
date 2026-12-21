@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use dspctl_proto::frame::{MAX_REQUEST_LEN, opcode};
 use dspctl_proto::key::{Format, MemberId, OUTPUT_BASE, StructId, access, command, user};
-use dspctl_proto::model::{self, Kind, Layer, Model, status};
+use dspctl_proto::model::{self, Kind, Model, status};
 use dspctl_proto::value::{self, Value};
 use dspctl_proto::{Announcement, Item, Key, Reply, RequestBuilder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -556,15 +556,6 @@ impl UnitHandle {
             };
         }
         let param = sh.model.param(&k);
-        if let Some(p) = &param
-            && p.layer() == Layer::Speaker
-            && !sh.opts.installer_mode
-        {
-            return Err(refused(format!(
-                "{} ({k}) is a speaker-layer setting; installer mode required",
-                p.def.id
-            )));
-        }
         let fmt = k.member_id.format();
         match (fmt, v) {
             (Format::Str(n), Value::Str(s)) => {

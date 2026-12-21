@@ -88,8 +88,6 @@ pub struct ConnectOptions {
     pub resend_after: Duration,
     /// Resends before the connection is considered lost and re-opened.
     pub max_resends: u32,
-    /// Allow writes to the speaker (developer) layer.
-    pub installer_mode: bool,
     /// Never write; reads only.
     pub read_only: bool,
 }
@@ -101,7 +99,6 @@ impl Default for ConnectOptions {
             idle_interval: Duration::from_millis(250),
             resend_after: Duration::from_millis(300),
             max_resends: 3,
-            installer_mode: false,
             read_only: false,
         }
     }

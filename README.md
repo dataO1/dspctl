@@ -19,7 +19,7 @@ reimplemented for interoperability with hardware the authors own.
 | Channel editor | Interactive EQ graph, 15 input / 10 output PEQ bands, HPF/LPF (Butterworth/Bessel/Linkwitz-Riley up to LR48), delay, alignment delay, limiter, compressor, 4 band-limited compressors, channel copy, linked pairs |
 | Presets | 100 slots: list, recall, store/rename; full JSON backup/restore of all parameters |
 | Device | Unit name, firmware info, status flags, standby/wake, locate, auto-standby, network settings, login |
-| Safety | Output limiter capped at the factory +12.6 dB, speaker layer locked behind *installer mode*, read-only mode, every vendor firmware/bootloader/factory command is refused |
+| Safety | Output limiter capped at the factory +12.6 dB, read-only mode, every vendor firmware/bootloader/factory command is refused |
 
 ## Install
 
@@ -64,8 +64,8 @@ dspctl discover 192.168.0.0/24           # listen + probe
 dspctl -u 192.168.0.50 info
 dspctl -u 192.168.0.50 get in1.gain out1.peq
 dspctl -u 192.168.0.50 set in1.gain -6
-dspctl -u 192.168.0.50 --installer set out1.hpf.freq 35
-dspctl -u 192.168.0.50 --installer set out1.peq.3.gain -2.5
+dspctl -u 192.168.0.50 set out1.hpf.freq 35
+dspctl -u 192.168.0.50 set out1.peq.3.gain -2.5
 dspctl -u 192.168.0.50 preset list
 dspctl -u 192.168.0.50 preset recall 2
 dspctl -u 192.168.0.50 dump --presets -o backup.json
@@ -80,7 +80,7 @@ against the amp, applied, and stored into a preset slot, all from the CLI:
 
 ```sh
 dspctl setup validate examples/dnb-pa-goto.toml
-dspctl -u 192.168.0.50 --installer setup apply examples/dnb-pa-goto.toml --yes --store 2
+dspctl -u 192.168.0.50 setup apply examples/dnb-pa-goto.toml --yes --store 2
 dspctl -u 192.168.0.50 setup export -o backup.toml
 ```
 

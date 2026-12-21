@@ -24,10 +24,18 @@ export global Theme {
 
 /// One editable (or read-only) parameter as the UI shows it.
 /// kind: 0 number, 1 bool, 2 enum, 3 text, 4 read-only.
+/// widget: 0 number field, 1 switch, 2 combo, 3 text field, 4 read-only,
+/// 5 gain fader, 6 ratio combo (presets + typed value).
 export struct PV {
     id: int,
     label: string,
     kind: int,
+    widget: int,
+    min: float,
+    max: float,
+    sub: string,
+    tone: int,
+    resettable: bool,
     value: float,
     frac: float,
     text: string,
@@ -117,7 +125,8 @@ export struct KV {
 
 export global Api {
     // Generic parameter edits (id = encoded key or pseudo id).
-    callback set-frac(int, float);
+    callback set-frac(int, float, bool);
+    callback reset(int);
     callback nudge(int, int);
     callback toggle(int);
     callback choose(int, int);
@@ -129,7 +138,7 @@ export global Api {
     callback graph-press(float, float, length, length);
     callback graph-drag(float, float);
     callback graph-release();
-    callback graph-wheel(float, float, length, length, int);
+    callback graph-wheel(float, float, length, length, int) -> bool;
     callback copy-channel(int);
     // Devices.
     callback discover();
@@ -148,7 +157,6 @@ export global Api {
     callback login(string);
     callback apply-network(string, string, bool);
     // Settings.
-    callback set-installer(bool);
     callback set-read-only(bool);
     callback set-meter-rate(int);
     // Dialogs.
@@ -159,11 +167,12 @@ export global Api {
 export global Ui {
     // Navigation: 0 devices, 1 overview, 2 channel, 3 presets, 4 device, 5 settings.
     in-out property <int> page: 0;
+    // Number field that accepts mouse-wheel steps (last clicked one).
+    in-out property <int> armed-id: -1;
     in-out property <bool> connected: false;
     in-out property <string> conn-text: "Not connected";
     in-out property <int> conn-level: 2;
     in-out property <string> unit-title: "dspctl";
-    in-out property <bool> installer: false;
     in-out property <bool> read-only: false;
     in-out property <int> meter-rate: 20;
 
@@ -192,8 +201,17 @@ export global Ui {
     in-out property <int> sel-ch: 0;
     in-out property <bool> ch-output: false;
     in-out property <string> ch-title;
-    in-out property <[PV]> ch-basic;
-    in-out property <string> delay-hint;
+    in-out property <PV> ch-name;
+    in-out property <PV> ch-source;
+    in-out property <PV> ch-gain;
+    in-out property <PV> ch-mute;
+    in-out property <PV> ch-invert;
+    in-out property <PV> ch-delay;
+    in-out property <PV> ch-align;
+    in-out property <PV> copy-pv;
+    in-out property <string> dyn-summary;
+    in-out property <bool> dyn-open: false;
+    in-out property <int> dyn-band: 0;
     in-out property <[PV]> ch-hpf;
     in-out property <[PV]> ch-lpf;
     in-out property <[PV]> ch-limiter;
@@ -202,7 +220,6 @@ export global Ui {
     in-out property <[PVGroup]> ch-blc;
     in-out property <[BandRow]> bands;
     in-out property <int> sel-band: 0;
-    in-out property <[PV]> sel-band-params;
     in-out property <string> sel-band-title;
     in-out property <string> sel-band-hint;
     in-out property <string> curve-total;
@@ -214,7 +231,6 @@ export global Ui {
     in-out property <[string]> copy-targets;
     in-out property <PV> ch-link;
     in-out property <string> link-text;
-    in-out property <bool> speaker-locked;
 
     // Presets.
     in-out property <[PresetRow]> presets;
@@ -270,7 +286,7 @@ export global Ui {
         }
         if (pv.kind == 1) {
             Api.toggle(pv.id);
-        } else if (pv.kind == 2) {
+        } else if (pv.kind == 2 || pv.widget == 6) {
             self.pick-id = pv.id;
             self.pick-title = pv.label;
             self.pick-options = pv.options;

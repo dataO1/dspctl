@@ -14,13 +14,11 @@ dspctl -u $U setup export -o current.toml        # what the amp has now (backup!
 $EDITOR tuned.toml                               # write only what you want to change
 dspctl setup validate tuned.toml                 # offline: unknown names, types, clamping, rounding
 dspctl -u $U setup diff tuned.toml               # what would change on this amp
-dspctl -u $U --installer setup apply tuned.toml  # dry run: prints the plan
-dspctl -u $U --installer setup apply tuned.toml --yes --store 2 --name "Party"
+dspctl -u $U setup apply tuned.toml  # dry run: prints the plan
+dspctl -u $U setup apply tuned.toml --yes --store 2 --name "Party"
 dspctl -u $U preset recall 2
 ```
 
-`--installer` is required as soon as the file touches the output speaker
-layer (output crossover, PEQ, limiter, compressor bands, delay, polarity).
 `apply` writes only values that differ, confirms each by the unit's echo, and
 reports anything the unit clamped. `--store N` saves the result into preset
 slot N afterwards.

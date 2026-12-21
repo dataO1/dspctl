@@ -2,7 +2,7 @@ import { Theme, Api, Ui } from "globals.slint";
 import { Btn, Badge, Placeholder, EntryDialog, PickDialog, ConfirmDialog } from "widgets.slint";
 import { DevicesPage } from "devices.slint";
 import { OverviewPage } from "overview.slint";
-import { ChannelPage } from "channel.slint";
+import { ChannelPage, DynamicsDialog } from "channel.slint";
 import { PresetsPage } from "presets.slint";
 import { DevicePage } from "device.slint";
 import { SettingsPage } from "settings.slint";
@@ -75,11 +75,6 @@ component StatusBar inherits Rectangle {
             y: (parent.height - self.height) / 2;
             text: "READ-ONLY";
             tint: Theme.warn;
-        }
-        if Ui.installer: Badge {
-            y: (parent.height - self.height) / 2;
-            text: "INSTALLER";
-            tint: Theme.danger;
         }
         Badge {
             y: (parent.height - self.height) / 2;
@@ -219,6 +214,7 @@ export component AppWindow inherits Window {
             }
         }
     }
+    if Ui.dyn-open: DynamicsDialog { }
     if Ui.entry-open: EntryDialog { }
     if Ui.pick-open: PickDialog { }
     if Ui.confirm-open: ConfirmDialog { }

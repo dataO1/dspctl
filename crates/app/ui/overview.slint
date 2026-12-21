@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui, Strip, MeterV, MixRow, PV } from "globals.slint";
-import { Btn, Card, Badge, SectionTitle, ValueBox, Toggle, ParamRow, Meter } from "widgets.slint";
+import { Btn, Card, Badge, SectionTitle, ParamRow, Meter, ToggleSwitch, Fader, Combo, TextField } from "widgets.slint";
 
 component StripCard inherits Rectangle {
     in property <Strip> s;
@@ -22,44 +22,59 @@ component StripCard inherits Rectangle {
                 vertical-alignment: center;
                 horizontal-stretch: 0;
             }
-            ValueBox {
+            TextField {
                 pv: root.s.name;
-                centered: false;
-                font-size: Theme.font;
+                horizontal-stretch: 1;
             }
         }
-        if root.s.has-source: ParamRow {
-            pv: root.s.source;
-            stacked: true;
+        if root.s.has-source: HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "Source";
+                color: Theme.dim;
+                font-size: Theme.small;
+                vertical-alignment: center;
+            }
+            Combo {
+                pv: root.s.source;
+                min-w: 120px;
+                max-w: 170px;
+            }
+            Rectangle { }
         }
-        ParamRow {
+        Fader {
             pv: root.s.gain;
-            stacked: true;
         }
         Meter {
             m: root.m;
         }
         HorizontalLayout {
             spacing: 6px;
-            Toggle {
+            Text {
+                text: "Mute";
+                color: root.s.mute.value > 0.5 ? Theme.danger : Theme.dim;
+                font-size: Theme.small;
+                font-weight: root.s.mute.value > 0.5 ? 700 : 400;
+                vertical-alignment: center;
+            }
+            ToggleSwitch {
                 pv: root.s.mute;
-                on-text: "MUTED";
-                off-text: "Mute";
-                active-color: Theme.danger;
-                horizontal-stretch: 1;
+                on-color: Theme.danger;
             }
-            if root.s.ch >= 128: Toggle {
+            Rectangle { }
+            if root.s.ch >= 128: ToggleSwitch {
                 pv: root.s.invert;
-                on-text: "Ø inv";
-                off-text: "Ø";
-                active-color: Theme.orange;
-                horizontal-stretch: 1;
+                glyph: "Ø";
+                on-color: Theme.orange;
             }
-            if root.s.has-link: Toggle {
+            if root.s.has-link: Text {
+                text: root.s.link.label;
+                color: Theme.dim;
+                font-size: Theme.small;
+                vertical-alignment: center;
+            }
+            if root.s.has-link: ToggleSwitch {
                 pv: root.s.link;
-                on-text: "Linked";
-                off-text: "Link";
-                horizontal-stretch: 1;
             }
         }
     }

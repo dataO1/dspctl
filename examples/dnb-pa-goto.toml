@@ -1,7 +1,7 @@
 # DnB PA go-to preset (dnb-pa-tuning docs/PRESET-2026-12-19.md, approved 2026-12-20).
 # Setup P1 delays. Values are as typed into ALLControl.
-# Apply:  dspctl -u <amp> --installer setup apply examples/dnb-pa-goto.toml          (dry run)
-#         dspctl -u <amp> --installer setup apply examples/dnb-pa-goto.toml --yes --store 2
+# Apply:  dspctl -u <amp> setup apply examples/dnb-pa-goto.toml          (dry run)
+#         dspctl -u <amp> setup apply examples/dnb-pa-goto.toml --yes --store 2
 # Limiter thresholds are the dBu values ALLControl shows; the wire value is the
 # same number (dB x 100). Verify on the unit before trusting the speaker limits.
 

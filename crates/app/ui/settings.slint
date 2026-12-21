@@ -14,27 +14,6 @@ export component SettingsPage inherits Rectangle {
                 text: "Settings";
             }
             Card {
-                title: "INSTALLER MODE";
-                Text {
-                    text: "Unlocks the speaker layer: output crossover, output EQ, output limiter, speaker delay, polarity and band-compressor enables. These settings protect the loudspeakers and the amplifier. Wrong values can destroy drivers (e.g. a tweeter without its high-pass) or overload the amp. Only change them if you know the speaker system's specification. The output limiter stays capped at the factory +12.6 dB.";
-                    color: Theme.warn;
-                    font-size: Theme.font;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Btn {
-                        text: Ui.installer ? "Installer mode ON" : "Enable installer mode…";
-                        active: Ui.installer;
-                        active-color: Theme.danger;
-                        clicked => {
-                            Api.set-installer(!Ui.installer);
-                        }
-                    }
-                }
-            }
-            Card {
                 title: "READ-ONLY MODE";
                 Text {
                     text: "Never write to the unit. Use it to watch meters and settings during a show without the risk of an accidental change.";

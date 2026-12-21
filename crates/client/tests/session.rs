@@ -21,7 +21,6 @@ fn opts() -> ConnectOptions {
         idle_interval: Duration::from_millis(40),
         resend_after: Duration::from_millis(60),
         max_resends: 3,
-        installer_mode: false,
         read_only: false,
     }
 }
@@ -288,23 +287,10 @@ async fn forbidden_command_refused_locally() {
 }
 
 #[tokio::test]
-async fn speaker_layer_needs_installer_mode() {
+async fn output_limiter_is_capped() {
     let out_limiter = k(6, 4, 128, 0);
     let (fake, h) = start().await;
-    assert!(matches!(
-        h.set(out_limiter, Value::Int(0)),
-        Err(Error::Refused(_))
-    ));
-    sleep(Duration::from_millis(80)).await;
-    assert!(fake.sets().is_empty());
-    fake.assert_clean();
-
-    let (fake, h) = start_with(ConnectOptions {
-        installer_mode: true,
-        ..opts()
-    })
-    .await;
-    // Output limiter is capped at +12.6 dB even in installer mode.
+    // Output processing is writable, but the limiter never exceeds +12.6 dB.
     assert_eq!(
         h.set_confirmed(out_limiter, Value::Int(2400))
             .await

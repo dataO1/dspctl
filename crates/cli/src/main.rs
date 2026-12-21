@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use dspctl_client::proto::key::{Key, MemberId, OUTPUT_BASE, StructId};
-use dspctl_client::proto::model::{COMMANDS, Kind, Layer, Param};
+use dspctl_client::proto::model::{COMMANDS, Kind, Param};
 use dspctl_client::proto::setup::{Issue, Setup};
 use dspctl_client::proto::value::Value;
 use dspctl_client::{ConnectOptions, Event, UnitHandle};
@@ -26,9 +26,9 @@ dspctl discover 192.168.1.0/24\n  \
 dspctl -u 192.168.1.50 info\n  \
 dspctl -u 192.168.1.50 get out1.peq.3\n  \
 dspctl -u 192.168.1.50 set in1.gain -6\n  \
-dspctl -u 192.168.1.50 --installer set out1.hpf.freq 35\n  \
+dspctl -u 192.168.1.50 set out1.hpf.freq 35\n  \
 dspctl -u 192.168.1.50 setup export -o backup.toml\n  \
-dspctl -u 192.168.1.50 --installer setup apply tuned.toml --yes --store 2\n  \
+dspctl -u 192.168.1.50 setup apply tuned.toml --yes --store 2\n  \
 dspctl -u 192.168.1.50 preset recall 2\n\n\
 Paths: <channel>.<name>, <channel>.<block>.<name>, <channel>.peq.<band>.<name>, \
 <output>.mixer.<input>, unit.<name>; list them with `dspctl params`.\n\
@@ -38,9 +38,6 @@ struct Cli {
     /// Unit address (host or host:port). Not needed for `discover`.
     #[arg(short, long, env = "DSPCTL_UNIT", global = true)]
     unit: Option<String>,
-    /// Allow writes to the speaker layer (output crossover/EQ/limiter/delay/polarity).
-    #[arg(long, global = true)]
-    installer: bool,
     /// Never write anything.
     #[arg(long, global = true)]
     read_only: bool,
@@ -291,7 +288,6 @@ async fn connect(cli: &Cli) -> Result<UnitHandle> {
         .ok_or_else(|| anyhow!("--unit <host> is required (or DSPCTL_UNIT)"))?;
     let addr = parse_addr(unit)?;
     let opts = ConnectOptions {
-        installer_mode: cli.installer,
         read_only: cli.read_only,
         ..Default::default()
     };
@@ -743,16 +739,7 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let setup = load_setup(file)?;
             let (writes, issues) = setup.resolve(model);
             let fatal = report_issues(&issues);
-            let speaker = writes
-                .iter()
-                .filter(|w| w.param.layer() == Layer::Speaker)
-                .count();
-            println!(
-                "{} parameters ok, {} issues; {} need --installer (speaker layer)",
-                writes.len(),
-                issues.len(),
-                speaker
-            );
+            println!("{} parameters ok, {} issues", writes.len(), issues.len());
             if fatal {
                 bail!("setup has errors");
             }
@@ -811,23 +798,6 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let (writes, issues) = setup.resolve(model);
             if report_issues(&issues) && !force {
                 bail!("setup has errors; fix them or pass --force to skip those entries");
-            }
-            let speaker: Vec<&str> = writes
-                .iter()
-                .filter(|w| w.param.layer() == Layer::Speaker)
-                .map(|w| w.path.as_str())
-                .collect();
-            if !speaker.is_empty() && !cli.installer {
-                bail!(
-                    "{} speaker-layer parameters (e.g. {}) need --installer; they control crossover/limiter/delay of the outputs",
-                    speaker.len(),
-                    speaker
-                        .iter()
-                        .take(3)
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
             }
             let h = connect(cli).await?;
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();

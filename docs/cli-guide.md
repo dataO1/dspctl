@@ -18,7 +18,6 @@ Global flags (valid on every command):
 
 | Flag | Meaning |
 |:--|:--|
-| `--installer` | Allow writes to the *speaker layer*: output crossover (HPF/LPF), output PEQ, output limiter and compressors, output delay, polarity. These protect and voice the speakers. Without it such writes are refused. |
 | `--read-only` | Refuse every write. Use for first contact with unknown hardware. |
 | `-v`, `-vv` | Logging to stderr. |
 
@@ -87,8 +86,8 @@ dspctl setup template -o full.toml                         # every parameter, de
 dspctl -u $U setup export -o before.toml                   # back up the unit first
 dspctl setup validate tuned.toml                           # offline check
 dspctl -u $U setup diff tuned.toml                         # what would change
-dspctl -u $U --installer setup apply tuned.toml            # dry run (plan only)
-dspctl -u $U --installer setup apply tuned.toml --yes --store 2 --name "Party"
+dspctl -u $U setup apply tuned.toml            # dry run (plan only)
+dspctl -u $U setup apply tuned.toml --yes --store 2 --name "Party"
 ```
 
 `apply` writes only values that differ, waits for the unit to echo each one,
@@ -116,15 +115,13 @@ on = true
 ```
 
 ```sh
-dspctl setup validate fix.toml && dspctl -u $U --installer setup apply fix.toml --yes
+dspctl setup validate fix.toml && dspctl -u $U setup apply fix.toml --yes
 ```
 
-**A/B a band:** `dspctl -u $U --installer set out1.peq.1.on off`, measure,
+**A/B a band:** `dspctl -u $U set out1.peq.1.on off`, measure,
 then `... on`.
 
-**Level change without touching protection:** input and matrix gains are
-user/admin layer and need no `--installer`:
-`dspctl -u $U set out2.mixer.in1 -6`.
+**Level change:** `dspctl -u $U set out2.mixer.in1 -6`.
 
 **Store and recall:** `dspctl -u $U preset store 3 --name "Garden"`,
 `dspctl -u $U preset recall 3`. Recall replaces every DSP value.
@@ -145,7 +142,6 @@ Facts that matter when converting measurements into settings:
 
 - dspctl never sends firmware-update, bootloader, factory or flash-erase
   commands, and refuses commands that change the model number or clear presets.
-- Speaker-layer writes need `--installer`.
 - The output limiter is capped at +12.6 dB.
 - Writes that change unit identity (IP, passwords) go through dedicated
   commands and are never retried automatically.
@@ -156,7 +152,6 @@ Facts that matter when converting measurements into settings:
 | Symptom | Cause / fix |
 |:--|:--|
 | `connecting ... timed out` | Wrong IP or subnet; amp must be on Ethernet (not USB); only one controller at a time, close ALLControl |
-| `refused: ... installer mode required` | Add `--installer` |
 | `unsupported unit: skin ...` | Not an SBD44 + D4; dspctl refuses to write to models it does not know |
 | `write ... not confirmed` | The unit did not echo; check `dspctl -u $U get <path>` |
 | `unit applied X` warnings | The unit clamped or rejected the value; the printed value is what it has |
