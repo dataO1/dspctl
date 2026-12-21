@@ -135,9 +135,11 @@ enum SetupOp {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Show which parameters in the file differ from the unit.
+    /// Show which parameters differ from the unit (unlisted ones count as defaults).
     Diff { file: PathBuf },
-    /// Write the file's values to the unit (only those that differ).
+    /// Make the unit match the file. Channel parameters the file does not list
+    /// are reset to their defaults unless the file has [meta] mode = "partial".
+    /// Only values that differ are written.
     Apply {
         file: PathBuf,
         /// Actually write (without it, only the plan is shown).
@@ -790,7 +792,17 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             let setup = load_setup(file)?;
             let (writes, issues) = setup.resolve(model);
             let fatal = report_issues(&issues);
-            println!("{} parameters ok, {} issues", writes.len(), issues.len());
+            let resets = writes.iter().filter(|w| w.default).count();
+            println!(
+                "{} parameters from the file ok, {resets} not listed (reset to default{}), {} issues",
+                writes.len() - resets,
+                if setup.partial {
+                    "; partial file: none"
+                } else {
+                    ""
+                },
+                issues.len()
+            );
             if fatal {
                 bail!("setup has errors");
             }
@@ -815,9 +827,12 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
         }
         SetupOp::Diff { file } => {
             let setup = load_setup(file)?;
-            let (writes, issues) = setup.resolve(model);
-            report_issues(&issues);
             let h = connect(cli).await?;
+            let (writes, issues) = setup.resolve(h.model());
+            if report_issues(&issues) {
+                h.close().await;
+                bail!("setup has errors");
+            }
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
             read_and_wait(&h, &keys).await?;
             let st = h.state();
@@ -827,10 +842,11 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
                 if cur != Some(&w.value) {
                     n += 1;
                     println!(
-                        "{:<28} {} -> {}",
+                        "{:<28} {} -> {}{}",
                         w.path,
                         show(&w.param, cur),
-                        show(&w.param, Some(&w.value))
+                        show(&w.param, Some(&w.value)),
+                        if w.default { "  (default)" } else { "" }
                     );
                 }
             }
@@ -846,11 +862,13 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
             name,
         } => {
             let setup = load_setup(file)?;
-            let (writes, issues) = setup.resolve(model);
-            if report_issues(&issues) && !force {
+            let h = connect(cli).await?;
+            let (writes, issues) = setup.resolve(h.model());
+            let wrong_model = issues.iter().any(|i| matches!(i, Issue::WrongModel { .. }));
+            if report_issues(&issues) && (!force || wrong_model) {
+                h.close().await;
                 bail!("setup has errors; fix them or pass --force to skip those entries");
             }
-            let h = connect(cli).await?;
             let keys: Vec<Key> = writes.iter().map(|w| w.param.key).collect();
             read_and_wait(&h, &keys).await?;
             let st = h.state();
@@ -860,13 +878,19 @@ async fn setup_cmd(cli: &Cli, op: &SetupOp) -> Result<()> {
                 .collect();
             for w in &changes {
                 println!(
-                    "{:<28} {} -> {}",
+                    "{:<28} {} -> {}{}",
                     w.path,
                     show(&w.param, st.get(&w.param.key)),
-                    show(&w.param, Some(&w.value))
+                    show(&w.param, Some(&w.value)),
+                    if w.default { "  (default)" } else { "" }
                 );
             }
-            println!("{} of {} parameters change", changes.len(), writes.len());
+            let resets = changes.iter().filter(|w| w.default).count();
+            println!(
+                "{} of {} parameters change ({resets} not in the file, reset to default)",
+                changes.len(),
+                writes.len()
+            );
             if !yes {
                 println!("dry run; pass --yes to write");
                 h.close().await;

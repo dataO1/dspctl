@@ -22,7 +22,10 @@ pub fn export(model: &Model, values: &HashMap<Key, Value>, name: &str) -> (Strin
 
 /// Issues that must stop a restore (the file does not fit this model).
 pub fn is_blocking(i: &Issue) -> bool {
-    matches!(i, Issue::UnknownPath(_) | Issue::WrongType { .. })
+    matches!(
+        i,
+        Issue::UnknownPath(_) | Issue::WrongType { .. } | Issue::WrongModel { .. }
+    )
 }
 
 pub fn file_name(unit_name: &str) -> String {

@@ -29,8 +29,14 @@
 //! in1 = 0.0                    # dB, -48 = off
 //! ```
 //!
-//! Files may be partial: only the listed parameters are changed. Every
-//! parameter has a *path* (`out1.peq.1.freq`), see [`param_path`].
+//! A file describes the complete DSP setup: every channel parameter it does
+//! not list is reset to the model default when it is applied, so a file
+//! always produces the same sound whatever the unit had before. Unit-level
+//! settings (`unit.*`: name, network, standby) and channel names are never
+//! reset. `[meta] mode = "partial"` changes only the listed parameters.
+//! `[meta] model = "1_10_51"` (skin id) refuses other models.
+//!
+//! Every parameter has a *path* (`out1.peq.1.freq`), see [`param_path`].
 
 use std::collections::BTreeMap;
 
@@ -61,6 +67,26 @@ impl std::fmt::Display for EngValue {
 pub struct Setup {
     pub name: Option<String>,
     pub values: BTreeMap<String, EngValue>,
+    /// Only the listed parameters are changed (`[meta] mode = "partial"`).
+    pub partial: bool,
+    /// Skin id the file was made for (`[meta] model`), e.g. "1_10_51".
+    pub model: Option<String>,
+}
+
+/// Skin id of a model as written in setup files, e.g. "1_10_51".
+pub fn skin_id(model: &Model) -> String {
+    let [a, b, c] = model.skin;
+    format!("{a}_{b}_{c}")
+}
+
+/// Parameters a complete setup resets when the file does not list them:
+/// channel parameters except names. Unit settings stay as they are, and so
+/// do the `comp.*` members: they share compressor block 0 with the limiter
+/// and the unit derives them from the limiter (ratio 25.5, hold 0, release =
+/// limiter release; measured 2026-12-21). A default there detunes the
+/// limiter until the next preset recall.
+fn resettable(path: &str, p: &Param) -> bool {
+    !path.starts_with("unit.") && !path.contains(".comp.") && !matches!(p.def.kind, Kind::Text(_))
 }
 
 /// Problem found while resolving a setup against a model.
@@ -77,6 +103,11 @@ pub enum Issue {
         applied: String,
     },
     ReadOnly(String),
+    /// The file names a different model (`[meta] model`).
+    WrongModel {
+        file: String,
+        unit: String,
+    },
     /// Value representable only to the wire resolution (e.g. Q in 0.1 steps).
     Rounded {
         path: String,
@@ -104,6 +135,9 @@ impl std::fmt::Display for Issue {
                 "{path}: {requested} is out of range, would apply {applied}"
             ),
             Issue::ReadOnly(p) => write!(f, "{p}: read-only"),
+            Issue::WrongModel { file, unit } => {
+                write!(f, "file is for model {file}, this unit is {unit}")
+            }
             Issue::Rounded {
                 path,
                 requested,
@@ -123,6 +157,8 @@ pub struct Write {
     pub path: String,
     pub param: Param,
     pub value: Value,
+    /// Not in the file: reset to the model default (complete setups).
+    pub default: bool,
 }
 
 fn channel_label(ch: u8) -> String {
@@ -278,10 +314,23 @@ impl Setup {
         let mut name = None;
         let mut values = BTreeMap::new();
         let mut errors = Vec::new();
+        let mut partial = false;
+        let mut model = None;
         for (k, v) in &table {
             if k == "meta" {
                 if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
                     name = Some(n.to_string());
+                }
+                match v.get("mode").map(|m| m.as_str()) {
+                    None | Some(Some("complete")) => {}
+                    Some(Some("partial")) => partial = true,
+                    Some(other) => errors.push(format!(
+                        "meta.mode: {}: expected \"complete\" or \"partial\"",
+                        other.unwrap_or("not a string")
+                    )),
+                }
+                if let Some(m) = v.get("model").and_then(|m| m.as_str()) {
+                    model = Some(m.to_string());
                 }
                 continue;
             }
@@ -293,7 +342,12 @@ impl Setup {
             }
         }
         if errors.is_empty() {
-            Ok(Setup { name, values })
+            Ok(Setup {
+                name,
+                values,
+                partial,
+                model,
+            })
         } else {
             Err(errors.join("\n"))
         }
@@ -304,12 +358,25 @@ impl Setup {
         let mut out = String::new();
         out.push_str(&format!("# dspctl setup for {}\n", model.name));
         out.push_str("# Units: gain/threshold dB, freq Hz, delay ms, align_delay cm, times ms, q and ratio plain.\n");
-        out.push_str("# Partial files are fine: only listed parameters are written.\n\n");
+        out.push_str(
+            "# Complete: applying resets every channel parameter not listed here to its\n",
+        );
+        out.push_str(
+            "# default (unit settings and channel names excepted). For a file that only\n",
+        );
+        out.push_str("# changes what it lists, set mode = \"partial\".\n\n");
         out.push_str("[meta]\n");
         out.push_str(&format!(
             "name = {:?}\n",
             self.name.clone().unwrap_or_default()
         ));
+        out.push_str(&format!(
+            "model = {:?}\n",
+            self.model.clone().unwrap_or_else(|| skin_id(model))
+        ));
+        if self.partial {
+            out.push_str("mode = \"partial\"\n");
+        }
         // Group by section = path without its last component.
         let mut sections: Vec<(String, Vec<(String, &EngValue)>)> = Vec::new();
         let order: Vec<String> = paths(model).into_iter().map(|(p, _)| p).collect();
@@ -346,7 +413,12 @@ impl Setup {
                 out.insert(path, v);
             }
         }
-        Setup { name, values: out }
+        Setup {
+            name,
+            values: out,
+            partial: false,
+            model: Some(skin_id(model)),
+        }
     }
 
     /// Model defaults as a setup (a complete template).
@@ -364,16 +436,30 @@ impl Setup {
         Setup {
             name: Some("template".into()),
             values: out,
+            partial: false,
+            model: Some(skin_id(model)),
         }
     }
 
     /// Resolve against a model: writes to perform plus issues found.
     /// Unknown paths and type errors are issues and produce no write;
-    /// out-of-range numbers are clamped and reported.
+    /// out-of-range numbers are clamped and reported. Unless the setup is
+    /// partial, every resettable parameter the file does not list gets a
+    /// write of its model default (`Write::default`).
     pub fn resolve(&self, model: &Model) -> (Vec<Write>, Vec<Issue>) {
-        let index: BTreeMap<String, Param> = paths(model).into_iter().collect();
+        let all = paths(model);
+        let index: BTreeMap<String, Param> = all.iter().cloned().collect();
         let mut writes = Vec::new();
         let mut issues = Vec::new();
+        if let Some(m) = &self.model
+            && *m != skin_id(model)
+        {
+            issues.push(Issue::WrongModel {
+                file: m.clone(),
+                unit: skin_id(model),
+            });
+            return (writes, issues);
+        }
         for (path, v) in &self.values {
             let Some(p) = index.get(path) else {
                 issues.push(Issue::UnknownPath(path.clone()));
@@ -411,6 +497,7 @@ impl Setup {
                         path: path.clone(),
                         param: *p,
                         value,
+                        default: false,
                     });
                 }
                 Err(expected) => issues.push(Issue::WrongType {
@@ -420,6 +507,22 @@ impl Setup {
             }
         }
         shelf_q(&index, &mut writes, &mut issues);
+        if !self.partial {
+            for (path, p) in all {
+                if self.values.contains_key(&path)
+                    || writes.iter().any(|w| w.path == path)
+                    || !resettable(&path, &p)
+                {
+                    continue;
+                }
+                writes.push(Write {
+                    path,
+                    param: p,
+                    value: Value::Int(p.def.default),
+                    default: true,
+                });
+            }
+        }
         (writes, issues)
     }
 }
@@ -454,6 +557,7 @@ fn shelf_q(index: &BTreeMap<String, Param>, writes: &mut Vec<Write>, issues: &mu
                         path: qpath.clone(),
                         param: *p,
                         value: Value::Int(30),
+                        default: false,
                     });
                     issues.push(Issue::Adjusted {
                         path: qpath,
@@ -563,12 +667,65 @@ mod tests {
     }
 
     #[test]
+    fn complete_setup_resets_unlisted_channel_params() {
+        let m = &SBD44_D4;
+        let s = Setup::from_toml("[out4.peq.1]\ngain = -9.0\n").unwrap();
+        assert!(!s.partial);
+        let (writes, issues) = s.resolve(m);
+        assert!(issues.is_empty(), "{issues:?}");
+        let get = |p: &str| writes.iter().find(|w| w.path == p);
+        let listed = get("out4.peq.1.gain").unwrap();
+        assert!(!listed.default);
+        let band4 = get("out4.peq.4.on").unwrap();
+        assert!(band4.default);
+        assert_eq!(band4.value, Value::Int(0));
+        assert!(get("in1.gain").unwrap().default);
+        // Never reset: unit settings and channel names.
+        assert!(writes.iter().all(|w| !w.path.starts_with("unit.")));
+        assert!(get("out4.name").is_none());
+        assert!(get("out1.comp.ratio").is_none());
+        // Everything resettable is covered exactly once.
+        let n = paths(m)
+            .iter()
+            .filter(|(p, prm)| resettable(p, prm))
+            .count();
+        assert_eq!(writes.len(), n);
+    }
+
+    #[test]
+    fn partial_setup_writes_only_listed() {
+        let s =
+            Setup::from_toml("[meta]\nmode = \"partial\"\n[out4.peq.1]\ngain = -9.0\n").unwrap();
+        assert!(s.partial);
+        let (writes, _) = s.resolve(&SBD44_D4);
+        assert_eq!(writes.len(), 1);
+        assert!(Setup::from_toml("[meta]\nmode = \"absolute\"\n").is_err());
+    }
+
+    #[test]
+    fn wrong_model_is_refused() {
+        let s = Setup::from_toml("[meta]\nmodel = \"1_2_3\"\n[in1]\ngain = 0\n").unwrap();
+        let (writes, issues) = s.resolve(&SBD44_D4);
+        assert!(writes.is_empty());
+        assert!(matches!(issues[0], Issue::WrongModel { .. }));
+        let ok = Setup::from_toml(&format!("[meta]\nmodel = {:?}\n", skin_id(&SBD44_D4))).unwrap();
+        assert!(ok.resolve(&SBD44_D4).1.is_empty());
+    }
+
+    #[test]
     fn wrong_types_are_reported() {
         let s =
             Setup::from_toml("[in1]\ngain = \"loud\"\nmute = 3\n[out1.peq.1]\ntype = \"Wobble\"\n")
                 .unwrap();
         let (writes, issues) = s.resolve(&SBD44_D4);
-        assert!(writes.is_empty());
+        // Only defaults for the unlisted parameters; the bad entries are skipped
+        // and not reset either.
+        assert!(writes.iter().all(|w| w.default));
+        assert!(
+            !writes
+                .iter()
+                .any(|w| w.path == "in1.gain" || w.path == "in1.mute")
+        );
         assert_eq!(issues.len(), 3);
     }
 

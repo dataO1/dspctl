@@ -78,8 +78,11 @@ is printed. The output limiter threshold never exceeds the factory +12.6 dB.
 
 ## 4. Setup files (presets as text)
 
-A setup file is TOML in engineering units, complete or partial. It is the
-way to hand tuned settings from a measurement session to the amplifier.
+A setup file is TOML in engineering units. It is the way to hand tuned
+settings from a measurement session to the amplifier. Files are complete:
+applying one resets every channel parameter it does not list to the model
+default (unit settings and channel names excepted). `[meta] mode = "partial"`
+writes only the listed values.
 
 ```sh
 dspctl setup template -o full.toml                         # every parameter, defaults
@@ -90,7 +93,7 @@ dspctl -u $U setup apply tuned.toml            # dry run (plan only)
 dspctl -u $U setup apply tuned.toml --yes --store 2 --name "Party"
 ```
 
-`apply` writes only values that differ, waits for the unit to echo each one,
+`apply` writes only values that differ (resets are marked `(default)`), waits for the unit to echo each one,
 reports clamped or refused values, and with `--store N` saves the result as
 preset N. Full format: `dspctl guide setup`.
 

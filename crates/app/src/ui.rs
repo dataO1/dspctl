@@ -251,7 +251,7 @@ impl App {
         };
         let ui = w.global::<Ui>();
         if let Some(a) = AppConfig::load().last_address {
-            ui.set_last_address(ss(a.trim_end_matches(":50675").to_string()));
+            ui.set_last_address(ss(a.trim_end_matches(":50675")));
         }
         ui.set_discovered(m.discovered.clone().into());
         ui.set_inputs(m.inputs.clone().into());
@@ -2564,7 +2564,7 @@ impl App {
                     self.cfg.last_address = Some(addr.clone());
                     let _ = self.cfg.save();
                 }
-                self.ui(|u| u.set_last_address(ss(addr.trim_end_matches(":50675").to_string())));
+                self.ui(|u| u.set_last_address(ss(addr.trim_end_matches(":50675"))));
                 let model = h.model();
                 self.reg = Registry::new(model);
                 backend::spawn_pump(&h, self.inbox.clone(), self.sess, move |k| {
@@ -2960,6 +2960,10 @@ impl App {
         warnings: Vec<dspctl_proto::setup::Issue>,
     ) {
         // Only values that differ from the unit.
+        let resets = writes
+            .iter()
+            .filter(|w| w.default && self.values.get(&w.param.key) != Some(&w.value))
+            .count();
         let mut apply = Vec::new();
         let mut changes = Vec::new();
         for w in writes {
@@ -2973,19 +2977,24 @@ impl App {
                 None => "?".into(),
             };
             changes.push(format!(
-                "{}: {} → {}",
+                "{}: {} → {}{}",
                 w.path,
                 show(self.values.get(&k)),
-                show(Some(&w.value))
+                show(Some(&w.value)),
+                if w.default { " (default)" } else { "" }
             ));
             apply.push((k, w.value));
         }
         let mut text = format!(
-            "\"{fname}\"{}: {} value(s) differ from the unit and will be written immediately.",
+            "\"{fname}\"{}: {} value(s) differ from the unit and will be written immediately.{}",
             name.as_deref()
                 .map(|n| format!(" ({n})"))
                 .unwrap_or_default(),
-            apply.len()
+            apply.len(),
+            match resets {
+                0 => String::new(),
+                n => format!(" {n} of them are not in the file and go back to their default."),
+            }
         );
         for c in changes.iter().take(12) {
             text.push_str(&format!("\n• {c}"));

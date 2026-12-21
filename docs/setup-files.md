@@ -2,7 +2,21 @@
 
 Everything the GUI can do is reachable from `dspctl`. For tuning work (by a
 person or an agent that measured the system) the unit of exchange is a
-**setup file**: TOML in engineering units, partial or complete.
+**setup file**: TOML in engineering units.
+
+A setup file is **complete**: it describes the whole DSP setup. When it is
+applied, every channel parameter the file does not list goes back to its
+model default, so the result never depends on what the unit had before (old
+EQ bands, a gain changed by hand). The file only needs to list what differs
+from the defaults (`dspctl setup template` prints them). Never reset: unit
+settings (`unit.*`: name, network, standby) and channel names.
+
+For a quick change of a few values, mark the file partial:
+
+```toml
+[meta]
+mode = "partial"               # only the listed parameters are written
+```
 
 ## Workflow
 
@@ -11,7 +25,7 @@ U=192.168.0.50                                   # or: export DSPCTL_UNIT=...
 
 dspctl setup template -o full.toml               # every parameter with defaults (offline)
 dspctl -u $U setup export -o current.toml        # what the amp has now (backup!)
-$EDITOR tuned.toml                               # write only what you want to change
+$EDITOR tuned.toml                               # list what differs from the defaults
 dspctl setup validate tuned.toml                 # offline: unknown names, types, clamping, rounding
 dspctl -u $U setup diff tuned.toml               # what would change on this amp
 dspctl -u $U setup apply tuned.toml  # dry run: prints the plan
@@ -20,7 +34,8 @@ dspctl -u $U preset recall 2
 ```
 
 `apply` writes only values that differ, confirms each by the unit's echo, and
-reports anything the unit clamped. `--store N` saves the result into preset
+reports anything the unit clamped. `diff` and `apply` mark values that are
+not in the file and go back to their default with `(default)`. `--store N` saves the result into preset
 slot N afterwards.
 
 ## Format
@@ -28,6 +43,8 @@ slot N afterwards.
 ```toml
 [meta]
 name = "Party"                 # preset name used by --store
+model = "1_10_51"              # optional: refuse units of another model (skin id)
+mode = "complete"              # default; "partial" writes only listed values
 
 [in1]
 gain = -6.0                    # dB
