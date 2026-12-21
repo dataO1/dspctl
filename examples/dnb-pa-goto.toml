@@ -1,4 +1,5 @@
 # DnB PA go-to preset (dnb-pa-tuning docs/PRESET-2026-12-19.md, approved 2026-12-20).
+# Example copy. The master copy is dnb-pa-tuning presets/dnb-goto.toml; change that one.
 # Setup P1 delays. Values are as typed into ALLControl.
 # Apply:  dspctl -u <amp> setup apply examples/dnb-pa-goto.toml          (dry run)
 #         dspctl -u <amp> setup apply examples/dnb-pa-goto.toml --yes --store 2
