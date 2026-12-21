@@ -19,7 +19,9 @@ use tokio::time::{Instant, timeout_at};
 use crate::{Discovered, Error, Result, model_for};
 
 /// Concurrent TCP probes during [`discover`].
-const PROBE_CONCURRENCY: usize = 32;
+/// Probes in flight. A /24 sweep is 254 probes; with this many in parallel it
+/// completes in about one probe timeout.
+const PROBE_CONCURRENCY: usize = 256;
 /// Per-host probe timeout during [`discover`] (connect + reply).
 const SCAN_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 
@@ -110,9 +112,14 @@ pub(crate) async fn discover(
     }
 
     let sem = Arc::new(Semaphore::new(PROBE_CONCURRENCY));
-    let mut hosts = probe_hosts.to_vec();
-    hosts.sort();
-    hosts.dedup();
+    // Keep the caller's order (known addresses first, sweeps after) and drop
+    // duplicates.
+    let mut seen = std::collections::HashSet::new();
+    let hosts: Vec<SocketAddr> = probe_hosts
+        .iter()
+        .copied()
+        .filter(|h| seen.insert(*h))
+        .collect();
     for addr in hosts {
         let (sem, tx) = (sem.clone(), tx.clone());
         tasks.spawn(async move {
@@ -182,6 +189,61 @@ pub fn subnet_hosts(cidr: &str) -> Vec<SocketAddr> {
 /// Local IPv4 interface addresses with their prefix length, best effort.
 /// Loopback is skipped; link-local (169.254/16) is skipped when another
 /// interface exists (as the vendor does).
+/// Hosts the OS has recently talked to on IPv4 (the ARP/neighbour table),
+/// as control addresses. Finds units on link-local (169.254/16) networks that
+/// are too large to sweep. Linux/Android via `/proc/net/arp`; empty elsewhere
+/// or when the table is not readable.
+pub fn neighbor_hosts() -> Vec<SocketAddr> {
+    let Ok(text) = std::fs::read_to_string("/proc/net/arp") else {
+        return Vec::new();
+    };
+    parse_arp_table(&text)
+}
+
+fn parse_arp_table(text: &str) -> Vec<SocketAddr> {
+    let mut v: Vec<SocketAddr> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let ip: Ipv4Addr = f.next()?.parse().ok()?;
+            let _hw_type = f.next()?;
+            let flags = u32::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
+            // 0x2 = ATF_COM: the entry is complete (the host answered ARP).
+            (flags & 0x2 != 0).then(|| SocketAddr::new(ip.into(), CONTROL_PORT))
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Container bridges, VM networks and tunnels never carry an amplifier;
+/// sweeping them only delays the real LAN.
+fn is_virtual_interface(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "docker",
+        "podman",
+        "veth",
+        "br-",
+        "virbr",
+        "vboxnet",
+        "vmnet",
+        "cni",
+        "flannel",
+        "cali",
+        "tun",
+        "tap",
+        "wg",
+        "zt",
+        "tailscale",
+        "lxc",
+        "lxd",
+        "incus",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 pub fn local_ipv4_subnets() -> Vec<(Ipv4Addr, u8)> {
     let Ok(ifs) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -189,6 +251,7 @@ pub fn local_ipv4_subnets() -> Vec<(Ipv4Addr, u8)> {
     let mut v: Vec<(Ipv4Addr, u8)> = ifs
         .into_iter()
         .filter(|i| !i.is_loopback())
+        .filter(|i| !is_virtual_interface(&i.name))
         .filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(a) => Some((a.ip, u32::from(a.netmask).leading_ones() as u8)),
             _ => None,
@@ -205,6 +268,41 @@ pub fn local_ipv4_subnets() -> Vec<(Ipv4Addr, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_interfaces_skipped() {
+        for n in [
+            "docker0",
+            "podman0",
+            "veth12ab",
+            "br-1234",
+            "virbr0",
+            "tailscale0",
+            "wg0",
+        ] {
+            assert!(is_virtual_interface(n), "{n}");
+        }
+        for n in ["wlp128s20f3", "enp131s0", "eth0", "wlan0", "en0"] {
+            assert!(!is_virtual_interface(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn arp_table() {
+        let t = "IP address       HW type     Flags       HW address            Mask     Device
+169.254.37.127   0x1         0x2         b8:96:74:02:ed:8a     *        enp131s0
+192.168.178.1    0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlp128s20f3
+192.168.178.9    0x1         0x0         00:00:00:00:00:00     *        wlp128s20f3
+";
+        let h = parse_arp_table(t);
+        assert_eq!(
+            h,
+            vec![
+                "169.254.37.127:50675".parse().unwrap(),
+                "192.168.178.1:50675".parse().unwrap()
+            ]
+        );
+    }
 
     #[test]
     fn subnet_hosts_24() {

@@ -185,6 +185,8 @@ export global Ui {
 
     // Devices.
     in-out property <[UnitRow]> discovered;
+    /// Address of the last unit connected to (prefills the address field).
+    in-out property <string> last-address;
     in-out property <bool> scanning: false;
     in-out property <string> scan-text: "";
     in-out property <string> connect-error: "";

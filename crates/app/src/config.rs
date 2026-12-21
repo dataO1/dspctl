@@ -41,6 +41,9 @@ pub struct AppConfig {
     /// Keyed by MAC address; "default" when no unit is connected.
     #[serde(default)]
     pub units: BTreeMap<String, UnitConfig>,
+    /// Last unit address connected to; prefilled and probed by Scan.
+    #[serde(default)]
+    pub last_address: Option<String>,
 }
 
 pub fn path() -> PathBuf {

@@ -353,6 +353,11 @@ async fn main() -> Result<()> {
                     probe.push(parse_addr(h)?);
                 }
             }
+            if probe.is_empty() {
+                // No hosts given: probe the hosts the OS already knows (finds
+                // units on link-local networks) besides listening.
+                probe.extend(dspctl_client::neighbor_hosts());
+            }
             let found = dspctl_client::discover(&probe, Duration::from_secs_f64(*seconds)).await?;
             if found.is_empty() {
                 println!("no units found");

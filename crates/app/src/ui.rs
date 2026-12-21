@@ -250,6 +250,9 @@ impl App {
             load_pvs: vm(),
         };
         let ui = w.global::<Ui>();
+        if let Some(a) = AppConfig::load().last_address {
+            ui.set_last_address(ss(a.trim_end_matches(":50675").to_string()));
+        }
         ui.set_discovered(m.discovered.clone().into());
         ui.set_inputs(m.inputs.clone().into());
         ui.set_outputs(m.outputs.clone().into());
@@ -2408,8 +2411,20 @@ impl App {
     // ---- devices / connection -----------------------------------------------
 
     fn discover(&mut self) {
-        let mut hosts: Vec<SocketAddr> =
-            vec![SocketAddr::from((Ipv4Addr::LOCALHOST, CONTROL_PORT))];
+        // Known addresses first (last unit used, hosts the OS already talked
+        // to, the local simulator), then the local network sweeps. Probes
+        // run in parallel, but order decides who goes first.
+        let mut hosts: Vec<SocketAddr> = Vec::new();
+        if let Some(a) = self
+            .cfg
+            .last_address
+            .as_deref()
+            .and_then(|a| a.parse::<SocketAddr>().ok())
+        {
+            hosts.push(a);
+        }
+        hosts.extend(dspctl_client::neighbor_hosts());
+        hosts.push(SocketAddr::from((Ipv4Addr::LOCALHOST, CONTROL_PORT)));
         let nets = dspctl_client::local_ipv4_subnets();
         for (ip, prefix) in &nets {
             hosts.extend(dspctl_client::subnet_hosts(&format!(
@@ -2434,7 +2449,7 @@ impl App {
             )));
         });
         backend::spawn(
-            async move { dspctl_client::discover(&hosts, Duration::from_secs(3)).await },
+            async move { dspctl_client::discover(&hosts, Duration::from_secs(5)).await },
             |r| with_app(|a| a.on_discovered(r)),
         );
     }
@@ -2544,6 +2559,12 @@ impl App {
                         ..Default::default()
                     };
                 }
+                let addr = h.addr().to_string();
+                if self.cfg.last_address.as_deref() != Some(addr.as_str()) {
+                    self.cfg.last_address = Some(addr.clone());
+                    let _ = self.cfg.save();
+                }
+                self.ui(|u| u.set_last_address(ss(addr.trim_end_matches(":50675").to_string())));
                 let model = h.model();
                 self.reg = Registry::new(model);
                 backend::spawn_pump(&h, self.inbox.clone(), self.sess, move |k| {

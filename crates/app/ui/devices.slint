@@ -116,6 +116,7 @@ export component DevicesPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     addr := LineEdit {
+                        text: Ui.last-address;
                         placeholder-text: "192.168.1.50";
                         min-height: Theme.touch;
                         font-size: Theme.font;
