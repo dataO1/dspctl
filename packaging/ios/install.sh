@@ -18,7 +18,9 @@ if [[ -z $ipa ]]; then
   if gh release download -R "$repo" -p 'dspctl-*.ipa' -D "$work" 2>/dev/null; then
     ipa=$(ls "$work"/dspctl-*.ipa | head -1)
   else
-    gh run download -R "$repo" -n dspctl-ios-unsigned -D "$work"
+    # Name an exact run: without one gh searches every run and can hang.
+    run=$(gh run list -R "$repo" -w ci -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
+    timeout 120 gh run download "$run" -R "$repo" -n dspctl-ios-unsigned -D "$work"
     ipa=$work/dspctl-unsigned.ipa
   fi
 fi
