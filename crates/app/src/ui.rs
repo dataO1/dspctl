@@ -27,11 +27,12 @@ use crate::backend::{self, Inbox, SharedInbox, lock};
 use crate::backup;
 use crate::config::{self, AppConfig, UnitConfig};
 use crate::curves::{self, Band, Xover};
+use crate::library::{self, Ledger, SlotStatus};
 use crate::params::{self, Registry};
 use crate::preset::{self, Draft, SyncCheck};
 use crate::{
-    Api, AppWindow, BandRow, Flag, GridLine, KV, MeterV, MixRow, PV, PVGroup, PresetFileRow,
-    PresetRow, Strip, Ui, UnitRow,
+    Api, AppWindow, BandRow, Flag, GridLine, KV, MeterV, MixRow, PV, PVGroup, PresetRow, SlotRowUi,
+    Strip, Ui, UnitRow,
 };
 use dspctl_client::defaults;
 
@@ -180,7 +181,7 @@ struct Models {
     rights: Rc<VecModel<Flag>>,
     panel_toggles: Rc<VecModel<PV>>,
     load_pvs: Rc<VecModel<PV>>,
-    preset_files: Rc<VecModel<PresetFileRow>>,
+    library_rows: Rc<VecModel<SlotRowUi>>,
 }
 
 /// Minimum time between two writes of the same parameter (drags).
@@ -237,7 +238,11 @@ pub struct App {
     /// `unit_values`.
     edit_file: bool,
     unit_values: HashMap<Key, Value>,
-    preset_paths: Vec<PathBuf>,
+    library_files: Vec<library::PresetFile>,
+    /// Load picker entries (None: the file dialog).
+    picker: Vec<Option<PathBuf>>,
+    /// Show the library once the first full read of a connection is done.
+    library_on_sync: bool,
     /// Result of comparing the draft with the connected unit.
     sync_check: Option<SyncCheck>,
     sync_slot: u8,
@@ -275,7 +280,7 @@ impl App {
             rights: vm(),
             panel_toggles: vm(),
             load_pvs: vm(),
-            preset_files: vm(),
+            library_rows: vm(),
         };
         let ui = w.global::<Ui>();
         if let Some(a) = AppConfig::load().last_address {
@@ -306,7 +311,7 @@ impl App {
         ui.set_rights(m.rights.clone().into());
         ui.set_panel_toggles(m.panel_toggles.clone().into());
         ui.set_load_pvs(m.load_pvs.clone().into());
-        ui.set_preset_files(m.preset_files.clone().into());
+        ui.set_library_rows(m.library_rows.clone().into());
 
         let backup_dir = backup::default_dir();
         ui.set_backup_dir(ss(backup_dir.display().to_string()));
@@ -355,7 +360,9 @@ impl App {
             draft: None,
             edit_file: false,
             unit_values: HashMap::new(),
-            preset_paths: Vec::new(),
+            library_files: Vec::new(),
+            picker: Vec::new(),
+            library_on_sync: false,
             sync_check: None,
             sync_slot: 1,
             new_models: Vec::new(),
@@ -426,12 +433,16 @@ impl App {
         api.on_mixer_preset(|i| with_app(|a| a.mixer_preset_ask(i)));
         api.on_confirm_cancel(|| with_app(|a| a.pending = None));
         api.on_open_preset(|| with_app(|a| a.open_preset()));
-        api.on_open_preset_row(|i| with_app(|a| a.open_preset_row(i)));
         api.on_new_preset(|| with_app(|a| a.new_preset()));
         api.on_save_preset(|| with_app(|a| a.save_preset()));
         api.on_save_preset_as(|| with_app(|a| a.save_preset_as()));
         api.on_close_preset(|| with_app(|a| a.close_preset()));
-        api.on_refresh_presets(|| with_app(|a| a.refresh_preset_files()));
+        api.on_send_to_unit(|| with_app(|a| a.send_to_unit()));
+        api.on_open_library(|| with_app(|a| a.open_library()));
+        api.on_library_sync_all(|| with_app(|a| a.library_sync_all()));
+        api.on_library_push(|n| with_app(|a| a.library_push(n.clamp(1, 255) as u8)));
+        api.on_library_pull(|n| with_app(|a| a.library_pull(n.clamp(1, 255) as u8)));
+        api.on_library_verify(|n| with_app(|a| a.library_verify(n.clamp(1, 255) as u8)));
         api.on_sync_dialog(|| with_app(|a| a.start_prepare()));
         api.on_sync_send(|| with_app(|a| a.sync_send()));
         api.on_sync_store(|n| with_app(|a| a.sync_store(n.to_string())));
@@ -490,7 +501,7 @@ impl App {
         }
         sync(&self.m.grid_y, gy);
         self.refresh_backups();
-        self.refresh_preset_files();
+        self.refresh_library_files();
         self.refresh();
     }
 
@@ -835,6 +846,7 @@ impl App {
             self.toast(msg.join("\n"), err);
         }
         if ib.synced {
+            self.on_full_read();
             if self.syncing {
                 self.toast("All settings read from the unit.", false);
             }
@@ -2217,7 +2229,11 @@ impl App {
             return;
         }
         if id == ID_OPEN_PRESET {
-            self.open_preset_row(idx);
+            match self.picker.get(idx.max(0) as usize).cloned() {
+                Some(Some(p)) => self.open_preset_path(p),
+                Some(None) => self.open_preset_dialog(),
+                None => {}
+            }
             return;
         }
         if id == ID_NEW_MODEL {
@@ -2533,7 +2549,7 @@ impl App {
     fn page_changed(&mut self, p: i32) {
         if p == 3 {
             self.refresh_backups();
-            self.refresh_preset_files();
+            self.refresh_library_files();
             self.reread_preset_names();
         }
         if p == 1 {
@@ -2885,6 +2901,7 @@ impl App {
                 if page == 0 {
                     self.ui(|u| u.set_page(1));
                 }
+                self.library_on_sync = true;
                 if file {
                     self.start_prepare();
                 }
@@ -3685,7 +3702,13 @@ impl App {
             }
             None => String::new(),
         };
+        let fname = self
+            .draft
+            .as_ref()
+            .map(|d| d.file_name())
+            .unwrap_or_default();
         self.ui(|u| {
+            u.set_file_name(ss(&fname));
             u.set_file_open(open);
             u.set_file_target(target);
             u.set_file_dirty(dirty);
@@ -3731,44 +3754,70 @@ impl App {
         });
     }
 
-    /// List the preset folder: file name and the model each file names.
-    fn refresh_preset_files(&mut self) {
-        let dir = self.cfg.preset_dir();
-        let mut paths = backup::list(&dir);
-        paths.sort();
-        let current = self.draft.as_ref().and_then(|d| d.path.clone());
-        let rows: Vec<PresetFileRow> = paths
-            .iter()
-            .map(|p| {
-                let model = match std::fs::read_to_string(p)
-                    .map_err(|e| e.to_string())
-                    .and_then(|t| dspctl_proto::setup::Setup::from_toml(&t))
-                {
-                    Ok(s) => match s.model.as_deref() {
-                        Some(m) => match model::by_skin_id(m) {
-                            Some(md) => format!("{} ({m})", md.name),
-                            None => format!("model {m}: unknown to this dspctl build"),
-                        },
-                        None => "model not named ([meta] model)".into(),
-                    },
-                    Err(_) => "not a valid setup file".into(),
-                };
-                PresetFileRow {
-                    name: ss(p
-                        .file_name()
-                        .map(|f| f.to_string_lossy().to_string())
-                        .unwrap_or_default()),
-                    model: ss(model),
-                    current: current.as_deref() == Some(p.as_path()),
-                }
-            })
-            .collect();
-        self.preset_paths = paths;
-        sync(&self.m.preset_files, rows);
-        self.ui(|u| u.set_preset_dir(ss(dir.display().to_string())));
+    /// Re-read the preset folder (files, models, slots) and the folder
+    /// setting shown in Settings.
+    fn refresh_library_files(&mut self) {
+        let (dir, src) = self.cfg.preset_dir_source();
+        self.library_files = library::scan(&dir);
+        let note = match src {
+            config::PresetDirSource::Env => format!(
+                "Set by the environment variable {} (e.g. the Nix option programs.dspctl.presetDir); change it there.",
+                config::PRESET_DIR_ENV
+            ),
+            config::PresetDirSource::Settings => "Set here.".to_string(),
+            config::PresetDirSource::Default => "Platform default.".to_string(),
+        };
+        let env = src == config::PresetDirSource::Env;
+        self.ui(|u| {
+            u.set_preset_dir(ss(dir.display().to_string()));
+            u.set_preset_dir_note(ss(&note));
+            u.set_preset_dir_env(env);
+        });
+        self.refresh_library();
+        self.dirty = true;
     }
 
+    /// Load: the preset folder's files (with model and slot), plus the
+    /// system file dialog on desktop.
     fn open_preset(&mut self) {
+        self.refresh_library_files();
+        let mut picker: Vec<Option<PathBuf>> = Vec::new();
+        let mut names: Vec<SharedString> = Vec::new();
+        if native_dialog().is_some() {
+            picker.push(None);
+            names.push(ss("Browse… (file dialog)"));
+        }
+        for f in &self.library_files {
+            picker.push(Some(f.path.clone()));
+            names.push(ss(match (f.slot(), f.model, &f.error) {
+                (_, _, Some(_)) => format!("{} · not usable", f.name),
+                (Some(n), Some(m), None) => format!(
+                    "{} · slot {n} · {}",
+                    f.name,
+                    dspctl_proto::setup::skin_id(m)
+                ),
+                (None, Some(m), None) => {
+                    format!("{} · no slot · {}", f.name, dspctl_proto::setup::skin_id(m))
+                }
+                _ => f.name.clone(),
+            }));
+        }
+        if picker.is_empty() {
+            let dir = self.cfg.preset_dir();
+            self.toast(format!("No preset files in {}.", dir.display()), true);
+            return;
+        }
+        self.picker = picker;
+        self.ui(|u| {
+            u.set_pick_id(ID_OPEN_PRESET);
+            u.set_pick_title(ss("Load preset"));
+            u.set_pick_options(ModelRc::new(VecModel::from(names)));
+            u.set_pick_current(-1.0);
+            u.set_pick_open(true);
+        });
+    }
+
+    fn open_preset_dialog(&mut self) {
         let dir = self.cfg.preset_dir();
         let _ = std::fs::create_dir_all(&dir);
         if let Some(dialog) = native_dialog() {
@@ -3789,34 +3838,6 @@ impl App {
                     })
                 },
             );
-            return;
-        }
-        self.refresh_preset_files();
-        if self.preset_paths.is_empty() {
-            self.toast(format!("No preset files in {}.", dir.display()), true);
-            return;
-        }
-        let names: Vec<SharedString> = self
-            .preset_paths
-            .iter()
-            .map(|p| {
-                ss(p.file_name()
-                    .map(|f| f.to_string_lossy().to_string())
-                    .unwrap_or_default())
-            })
-            .collect();
-        self.ui(|u| {
-            u.set_pick_id(ID_OPEN_PRESET);
-            u.set_pick_title(ss("Open preset file"));
-            u.set_pick_options(ModelRc::new(VecModel::from(names)));
-            u.set_pick_current(-1.0);
-            u.set_pick_open(true);
-        });
-    }
-
-    fn open_preset_row(&mut self, i: i32) {
-        if let Some(p) = self.preset_paths.get(i.max(0) as usize).cloned() {
-            self.open_preset_path(p);
         }
     }
 
@@ -3883,7 +3904,7 @@ impl App {
         if self.handle.is_some() {
             self.start_prepare();
         }
-        self.refresh_preset_files();
+        self.refresh_library_files();
         self.dirty = true;
     }
 
@@ -4005,11 +4026,12 @@ impl App {
             path
         };
         let Some(d) = self.draft.as_mut() else { return };
-        match d.save_to(&path) {
-            Ok(()) => self.toast(format!("Saved {}.", path.display()), false),
-            Err(e) => self.toast(format!("Cannot save {}: {e}", path.display()), true),
+        if let Err(e) = d.save_to(&path) {
+            self.toast(format!("Cannot save {}: {e}", path.display()), true);
+            return;
         }
-        self.refresh_preset_files();
+        self.refresh_library_files();
+        self.after_save(&path);
         self.dirty = true;
     }
 
@@ -4027,7 +4049,7 @@ impl App {
             self.values.clear();
         }
         self.close_sync_dialog();
-        self.refresh_preset_files();
+        self.refresh_library_files();
         self.dirty = true;
     }
 
@@ -4048,7 +4070,8 @@ impl App {
             .get(&Self::gk(&model::PRESET_NUMBER))
             .and_then(Value::as_int)
             .filter(|n| (1..=i64::from(self.model().presets)).contains(n));
-        if let Some(n) = cur {
+        // The file's own slot first (disk and slot belong together).
+        if let Some(n) = d.setup.slot.map(i64::from).or(cur) {
             self.sync_slot = n as u8;
         }
         let name = d.preset_name();
@@ -4088,6 +4111,7 @@ impl App {
                     target.insert(k, v);
                 }
                 self.refresh_backups();
+                self.refresh_library();
                 self.sync_check = Some(p.check);
                 self.show_sync(Some(p.backup));
             }
@@ -4303,14 +4327,46 @@ impl App {
         }
     }
 
+    /// Save to slot (sync dialog): the file is bound to the slot and name,
+    /// saved, and stored (disk and slot change together).
     fn do_store(&mut self, slot: u8, name: String) {
+        let Some(d) = self.draft.as_mut() else { return };
+        d.set_slot_name(Some(slot), Some(name));
+        let Some(path) = d.path.clone() else {
+            self.toast(
+                "Save the file first (Save as…); a preset is stored together with its file.",
+                true,
+            );
+            return;
+        };
+        if let Err(e) = d.save_to(&path) {
+            self.toast(format!("Cannot save {}: {e}", path.display()), true);
+            return;
+        }
+        self.refresh_library_files();
+        self.push_draft(slot);
+    }
+
+    /// Store the open (saved) file into `slot`, verified, ledger updated.
+    fn push_draft(&mut self, slot: u8) {
         let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
             return;
         };
-        let (setup, model, ro) = (d.setup.clone(), d.model, self.read_only);
+        let (setup, model, ro, file) = (d.setup.clone(), d.model, self.read_only, d.file_name());
         self.sync_busy(true);
+        self.ui(|u| u.set_library_busy(true));
+        self.toast(format!("Storing {file} into preset {slot}…"), false);
         backend::spawn(
-            preset::save_to_slot(h, setup, model, defaults::cache_dir(), ro, slot, name),
+            library::push(
+                h,
+                setup,
+                model,
+                file,
+                slot,
+                defaults::cache_dir(),
+                library::ledger_path(),
+                ro,
+            ),
             |r| {
                 with_app(|a| {
                     a.tick();
@@ -4321,6 +4377,8 @@ impl App {
     }
 
     fn on_stored(&mut self, r: Result<dspctl_client::sync::StoreReport, String>) {
+        self.ui(|u| u.set_library_busy(false));
+        self.refresh_library_files();
         match r {
             Ok(rep) => {
                 self.close_sync_dialog();
@@ -4363,6 +4421,7 @@ impl App {
             Err(e) => {
                 self.sync_busy(false);
                 self.ui(|u| u.set_sync_refusal(ss(&e)));
+                self.toast(e, true);
             }
         }
         self.dirty = true;
@@ -4449,7 +4508,7 @@ impl App {
                 false,
             );
         }
-        self.refresh_preset_files();
+        self.refresh_library_files();
     }
 
     fn choose_preset_dir(&mut self) {
@@ -4488,6 +4547,521 @@ impl App {
         });
         true
     }
+}
+
+// ---- preset library: folder and unit slots ----------------------------------------
+
+impl App {
+    /// Ledger key of the connected unit.
+    fn unit_mac(&self) -> Option<String> {
+        self.handle.as_ref().map(|h| h.announcement().mac.clone())
+    }
+
+    /// Status rows for the library model (the unit's, else the last unit's).
+    fn library_rows(&self) -> (Option<&'static Model>, Vec<library::SlotRow>) {
+        let ledger = Ledger::load(&library::ledger_path());
+        let unit_model = self.handle.as_ref().map(|h| h.model());
+        let Some(model) = library::library_model(unit_model, &ledger) else {
+            return (None, Vec::new());
+        };
+        let view = self.handle.as_ref().map(|h| {
+            library::UnitView::from_values(h.model(), |k| self.unit_vals().get(k).cloned())
+        });
+        let unit_ledger = match self.unit_mac() {
+            Some(mac) => ledger.unit(&mac).cloned(),
+            None => ledger.last().cloned(),
+        };
+        let rows = library::status(
+            &self.library_files,
+            model,
+            view.as_ref(),
+            unit_ledger.as_ref(),
+        );
+        (Some(model), rows)
+    }
+
+    /// Status of the open file's slot, if it has one.
+    fn draft_slot_status(&self) -> Option<(u8, SlotStatus, Option<String>)> {
+        let d = self.draft.as_ref()?;
+        let slot = d.setup.slot?;
+        let (_, rows) = self.library_rows();
+        let r = rows.into_iter().find(|r| r.slot == slot)?;
+        Some((slot, r.status, r.unit_name))
+    }
+
+    /// Preset section text and the library dialog rows.
+    fn refresh_library(&mut self) {
+        let (model, rows) = self.library_rows();
+        let dups = library::duplicates(&self.library_files);
+        let err = if dups.is_empty() {
+            String::new()
+        } else {
+            dups.iter()
+                .map(|(n, f)| {
+                    format!(
+                        "Slot {n} is claimed by {}: fix one of them.",
+                        f.join(" and ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let sec = library::section(self.draft.as_ref(), &rows, self.handle.is_some());
+        let (name, sub) = (sec.name, sec.sub);
+        let live = self.live() && !self.effective_read_only();
+        let ui_rows: Vec<SlotRowUi> = rows
+            .iter()
+            .map(|r| {
+                let files: Vec<&str> = r
+                    .files
+                    .iter()
+                    .map(|i| self.library_files[*i].name.as_str())
+                    .collect();
+                let has_file = files.len() == 1;
+                let level = match r.status {
+                    SlotStatus::InSync => 0,
+                    SlotStatus::Pending
+                    | SlotStatus::FileOnly
+                    | SlotStatus::Unknown
+                    | SlotStatus::UnitOnly => 1,
+                    SlotStatus::Duplicate => 2,
+                    SlotStatus::Factory => 3,
+                };
+                SlotRowUi {
+                    slot: i32::from(r.slot),
+                    title: ss(if files.is_empty() {
+                        r.unit_name.clone().unwrap_or_default()
+                    } else {
+                        files.join(", ")
+                    }),
+                    detail: ss(match &r.unit_name {
+                        Some(n) => format!("on the unit: \"{n}\""),
+                        None if self.handle.is_some() => "empty on the unit".into(),
+                        None => "unit not connected (last known state)".into(),
+                    }),
+                    status: ss(r.status.label()),
+                    level,
+                    can_push: live
+                        && has_file
+                        && matches!(
+                            r.status,
+                            SlotStatus::Pending | SlotStatus::FileOnly | SlotStatus::Unknown
+                        ),
+                    can_pull: live
+                        && r.unit_name.is_some()
+                        && r.status != SlotStatus::Duplicate
+                        && r.status != SlotStatus::InSync,
+                    can_verify: live && has_file && r.status == SlotStatus::Unknown,
+                }
+            })
+            .collect();
+        let plan = library::sync_all_plan(&rows);
+        let count = |st: SlotStatus| rows.iter().filter(|r| r.status == st).count();
+        let summary = format!(
+            "{} · {} in sync, {} pending, {} file only, {} unit only, {} unknown{}. Folder: {}",
+            match (self.handle.as_ref(), model) {
+                (Some(h), _) => format!("Unit {} ({})", h.addr().ip(), h.announcement().mac),
+                (None, _) => "Offline: status against the last unit seen".into(),
+            },
+            count(SlotStatus::InSync),
+            count(SlotStatus::Pending),
+            count(SlotStatus::FileOnly),
+            count(SlotStatus::UnitOnly),
+            count(SlotStatus::Unknown),
+            if dups.is_empty() {
+                String::new()
+            } else {
+                format!(", {} duplicate", dups.len())
+            },
+            self.cfg.preset_dir().display()
+        );
+        let n = plan.push.len() as i32;
+        sync(&self.m.library_rows, ui_rows);
+        self.ui(|u| {
+            u.set_file_name(ss(&name));
+            u.set_file_sub(ss(&sub));
+            u.set_file_error(ss(&err));
+            u.set_library_title(ss("Preset slots: folder and unit"));
+            u.set_library_summary(ss(&summary));
+            u.set_library_sync_count(n);
+        });
+    }
+
+    fn open_library(&mut self) {
+        self.reread_preset_names();
+        self.refresh_library_files();
+        self.ui(|u| u.set_library_open(true));
+    }
+
+    /// First full read of a connection: remember the unit in the ledger and
+    /// show the library when something needs attention (no file open; with
+    /// a file open the sync dialog comes up instead).
+    fn on_full_read(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        let ro = self
+            .unit_vals()
+            .get(&Self::gk(&model::STARTUP_PRESET))
+            .and_then(Value::as_int)
+            .map(dspctl_client::sync::readonly_presets)
+            .unwrap_or(0);
+        let path = library::ledger_path();
+        let mut l = Ledger::load(&path);
+        l.touch(&h.announcement().mac, h.model(), ro);
+        let _ = l.save(&path);
+        self.refresh_library_files();
+        if std::mem::take(&mut self.library_on_sync) && self.draft.is_none() {
+            let (_, rows) = self.library_rows();
+            // Something in the folder needs attention (unit-only slots alone
+            // are normal: factory or older presets).
+            if rows.iter().any(|r| {
+                matches!(
+                    r.status,
+                    SlotStatus::Pending
+                        | SlotStatus::FileOnly
+                        | SlotStatus::Unknown
+                        | SlotStatus::Duplicate
+                )
+            }) {
+                self.ui(|u| u.set_library_open(true));
+            }
+        }
+    }
+
+    /// After a file save: store it into its slot when a unit is connected.
+    fn after_save(&mut self, path: &std::path::Path) {
+        let Some(d) = self.draft.as_ref() else { return };
+        let fname = d.file_name();
+        let Some(slot) = d.setup.slot else {
+            self.toast(
+                format!("Saved {}. The file is not bound to a slot ([meta] slot); Sync… → Save to slot binds it.", path.display()),
+                false,
+            );
+            return;
+        };
+        let same_model = self
+            .handle
+            .as_ref()
+            .is_some_and(|h| preset::models_match(&d.setup, d.model, h.announcement().skin));
+        if self.handle.is_none() || !same_model {
+            self.toast(
+                format!(
+                    "Saved {fname}. Slot {slot} is pending until a unit of this model is connected."
+                ),
+                false,
+            );
+            return;
+        }
+        if self.effective_read_only() {
+            self.toast(
+                format!("Saved {fname}. The unit is read-only: slot {slot} stays pending."),
+                true,
+            );
+            return;
+        }
+        match self.draft_slot_status() {
+            Some((_, SlotStatus::Factory, _)) => self.toast(
+                format!("Saved {fname}. Slot {slot} is a read-only factory slot: the file is an export only."),
+                true,
+            ),
+            Some((_, SlotStatus::Duplicate, _)) => self.toast(
+                format!("Saved {fname}. Another file also claims slot {slot}: nothing was stored."),
+                true,
+            ),
+            Some((_, SlotStatus::InSync, _)) => {
+                self.toast(format!("Saved {fname}. Slot {slot} already holds it."), false)
+            }
+            Some((_, SlotStatus::Unknown, Some(name))) => self.confirm(
+                &format!("Overwrite preset {slot} \"{name}\"?"),
+                &format!("Slot {slot} holds \"{name}\", which this app cannot match to {fname}. Saving stores the file there (apply, store, recall, verify); the preset now in the slot is replaced."),
+                "Overwrite",
+                true,
+                move |a| a.push_draft(slot),
+            ),
+            _ => self.push_draft(slot),
+        }
+    }
+
+    /// Send to unit (preset section): back up, then write the open file to
+    /// the unit's live state only, and report the verification.
+    fn send_to_unit(&mut self) {
+        let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
+            return;
+        };
+        let (setup, model, ro) = (d.setup.clone(), d.model, self.read_only);
+        let backups = self.backup_dir.clone();
+        self.toast(
+            "Backing up the unit, then sending the file (live only)…",
+            false,
+        );
+        backend::spawn(
+            async move {
+                library::backup_live(&h, &backups).await?;
+                preset::send(h, setup, model, defaults::cache_dir(), ro).await
+            },
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_sent(r)
+                })
+            },
+        );
+    }
+
+    fn library_file_for(
+        &self,
+        slot: u8,
+    ) -> Option<(library::SlotRow, Option<library::PresetFile>)> {
+        let (_, rows) = self.library_rows();
+        let r = rows.into_iter().find(|r| r.slot == slot)?;
+        let f = (r.files.len() == 1).then(|| self.library_files[r.files[0]].clone());
+        Some((r, f))
+    }
+
+    fn library_push(&mut self, slot: u8) {
+        let Some((row, Some(f))) = self.library_file_for(slot) else {
+            return;
+        };
+        let (Some(setup), Some(model)) = (f.setup.clone(), f.model) else {
+            return;
+        };
+        let go = move |a: &mut App| {
+            let Some(h) = a.handle.clone() else { return };
+            a.ui(|u| u.set_library_busy(true));
+            let ro = a.read_only;
+            let name = f.name.clone();
+            backend::spawn(
+                library::push(
+                    h,
+                    setup,
+                    model,
+                    name,
+                    slot,
+                    defaults::cache_dir(),
+                    library::ledger_path(),
+                    ro,
+                ),
+                move |r| {
+                    with_app(|a| {
+                        a.tick();
+                        a.on_library_done(
+                            slot,
+                            r.map(|rep| {
+                                if rep.ok() {
+                                    format!(
+                                        "Preset {slot} stored and verified: {}.",
+                                        rep.verify.summary()
+                                    )
+                                } else {
+                                    format!(
+                                        "Preset {slot} stored but NOT verified: {}.",
+                                        rep.verify.summary()
+                                    )
+                                }
+                            }),
+                        );
+                    })
+                },
+            );
+        };
+        let fname = row_file_name(&row, &self.library_files);
+        match row.unit_name {
+            Some(n) => self.confirm(
+                &format!("Overwrite preset {slot} \"{n}\"?"),
+                &format!("{fname} is stored into slot {slot} (apply, store, recall, verify). The live sound changes to it."),
+                "Overwrite",
+                true,
+                go,
+            ),
+            None => go(self),
+        }
+    }
+
+    fn library_pull(&mut self, slot: u8) {
+        let Some((row, f)) = self.library_file_for(slot) else {
+            return;
+        };
+        let dir = self.cfg.preset_dir();
+        let existing = f.as_ref().map(|f| f.path.clone());
+        let target = match &existing {
+            Some(p) => format!("overwrites {}", p.display()),
+            None => format!("writes a new file in {}", dir.display()),
+        };
+        let name = row.unit_name.clone().unwrap_or_default();
+        self.confirm(
+            &format!("Pull preset {slot} \"{name}\" into a file?"),
+            &format!("Reading a stored preset needs a recall: the unit loads slot {slot} (the sound changes), dspctl reads it and then recalls the slot that was active before. This {target}."),
+            "Pull",
+            true,
+            move |a| {
+                let Some(h) = a.handle.clone() else { return };
+                a.ui(|u| u.set_library_busy(true));
+                backend::spawn(
+                    library::pull_slot(h, slot, dir, existing, library::ledger_path()),
+                    move |r| with_app(|a| {
+                        a.tick();
+                        a.on_library_done(slot, r.map(|p| format!("Preset {slot} written to {}.", p.display())));
+                    }),
+                );
+            },
+        );
+    }
+
+    fn library_verify(&mut self, slot: u8) {
+        let Some((row, Some(f))) = self.library_file_for(slot) else {
+            return;
+        };
+        let (Some(setup), Some(model)) = (f.setup.clone(), f.model) else {
+            return;
+        };
+        let name = row.unit_name.clone().unwrap_or_default();
+        self.confirm(
+            &format!("Verify preset {slot} \"{name}\"?"),
+            &format!("The unit recalls slot {slot} (the sound changes), dspctl compares it with {} and then recalls the slot that was active before.", f.name),
+            "Verify",
+            true,
+            move |a| {
+                let Some(h) = a.handle.clone() else { return };
+                a.ui(|u| u.set_library_busy(true));
+                let fname = f.name.clone();
+                backend::spawn(
+                    library::verify_slot(h, setup, model, fname, slot, defaults::cache_dir(), library::ledger_path()),
+                    move |r| with_app(|a| {
+                        a.tick();
+                        a.on_library_done(slot, r.map(|v| if v.ok() {
+                            format!("Preset {slot} matches its file ({}).", v.summary())
+                        } else {
+                            format!("Preset {slot} does NOT match its file: {}.", v.summary())
+                        }));
+                    }),
+                );
+            },
+        );
+    }
+
+    fn library_sync_all(&mut self) {
+        let (model, rows) = self.library_rows();
+        let Some(model) = model else { return };
+        let plan = library::sync_all_plan(&rows);
+        if plan.push.is_empty() {
+            return;
+        }
+        let items: Vec<(u8, dspctl_proto::setup::Setup, String)> = plan
+            .push
+            .iter()
+            .filter_map(|(n, i)| {
+                let f = &self.library_files[*i];
+                Some((*n, f.setup.clone()?, f.name.clone()))
+            })
+            .collect();
+        let mut text = format!(
+            "The unit is backed up first. Then {} slot(s) are stored, each applied, stored, recalled and verified: {}.",
+            items.len(),
+            items
+                .iter()
+                .map(|(n, _, f)| format!("{n} ({f})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if !plan.overwrite.is_empty() {
+            text.push_str("\n\nOverwritten on the unit:");
+            for (n, name) in &plan.overwrite {
+                text.push_str(&format!("\n• slot {n} \"{name}\""));
+            }
+        }
+        if !plan.skipped.is_empty() {
+            text.push_str(&format!(
+                "\n\nLeft alone: {}.",
+                plan.skipped
+                    .iter()
+                    .map(|(n, st)| format!("slot {n} ({})", st.label()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        text.push_str("\n\nThe sound changes during the stores; the slot active before is recalled at the end.");
+        self.confirm("Sync all to unit?", &text, "Sync all", true, move |a| {
+            let Some(h) = a.handle.clone() else { return };
+            a.ui(|u| u.set_library_busy(true));
+            let (backups, ro) = (a.backup_dir.clone(), a.read_only);
+            backend::spawn(
+                library::sync_all(
+                    h,
+                    items,
+                    model,
+                    defaults::cache_dir(),
+                    backups,
+                    library::ledger_path(),
+                    ro,
+                ),
+                |r| {
+                    with_app(|a| {
+                        a.tick();
+                        a.on_synced_all(r)
+                    })
+                },
+            );
+        });
+    }
+
+    fn on_synced_all(&mut self, r: Result<(PathBuf, library::SyncAllResult), String>) {
+        self.ui(|u| u.set_library_busy(false));
+        self.reread_preset_names();
+        self.refresh_backups();
+        match r {
+            Ok((backup, results)) => {
+                let ok = results
+                    .iter()
+                    .filter(|(_, r)| r.as_ref().is_ok_and(|x| x.ok()))
+                    .count();
+                let mut text = format!(
+                    "{ok} of {} slot(s) stored and verified (0 differences).",
+                    results.len()
+                );
+                for (n, r) in &results {
+                    match r {
+                        Ok(rep) if rep.ok() => {}
+                        Ok(rep) => text.push_str(&format!(
+                            "\n• slot {n}: NOT verified, {}",
+                            rep.verify.summary()
+                        )),
+                        Err(e) => text.push_str(&format!("\n• slot {n}: {e}")),
+                    }
+                }
+                text.push_str(&format!(
+                    "\n\nBackup of the live state: {}",
+                    backup.display()
+                ));
+                let all = ok == results.len();
+                self.confirm(
+                    if all { "Synced" } else { "Sync incomplete" },
+                    &text,
+                    "OK",
+                    !all,
+                    |_| {},
+                );
+            }
+            Err(e) => self.confirm("Sync failed", &e, "OK", true, |_| {}),
+        }
+        self.refresh_library_files();
+    }
+
+    fn on_library_done(&mut self, slot: u8, r: Result<String, String>) {
+        let _ = slot;
+        self.ui(|u| u.set_library_busy(false));
+        self.reread_preset_names();
+        match r {
+            Ok(m) => self.toast(m, false),
+            Err(e) => self.toast(e, true),
+        }
+        self.refresh_library_files();
+    }
+}
+
+fn row_file_name(row: &library::SlotRow, files: &[library::PresetFile]) -> String {
+    row.files
+        .first()
+        .map(|i| files[*i].name.clone())
+        .unwrap_or_default()
 }
 
 /// Native file dialog (desktop, XDG portal on Linux). None on phones or

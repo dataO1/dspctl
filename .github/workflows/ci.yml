@@ -17,6 +17,9 @@ jobs:
   ios:
     # Builds an unsigned iOS app bundle. Signing needs your Apple ID
     # (see packaging/ios/README.md); it can be done on Linux with rcodesign.
+    # Manual only (macOS minutes): `gh workflow run ci.yml`. Version tags (v*)
+    # build the IPA in release.yml.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

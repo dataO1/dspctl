@@ -156,6 +156,7 @@ impl Draft {
             values: BTreeMap::new(),
             partial: false,
             model: Some(skin_id(model)),
+            slot: None,
         };
         let mut d = Self::from_setup(None, setup, defaults_dir)?;
         d.dirty = true;
@@ -176,8 +177,26 @@ impl Draft {
                 values.insert(*key, v);
             }
         }
-        for w in self.setup.resolve(self.model).0 {
-            values.insert(w.param.key, w.value);
+        let (writes, _) = self.setup.resolve(self.model);
+        // What the unit ends up with on linked pairs: an unlisted partner
+        // value follows the listed one (see `sync::mirror_linked`).
+        let listed: std::collections::HashSet<Key> = writes.iter().map(|w| w.param.key).collect();
+        for w in &writes {
+            values.insert(w.param.key, w.value.clone());
+        }
+        for w in &writes {
+            let k = w.param.key;
+            if link_mirrored(self.model, &k)
+                && values.get(&link_key(k.channel)) == Some(&Value::Int(1))
+            {
+                let pk = Key {
+                    channel: k.channel ^ 1,
+                    ..k
+                };
+                if !listed.contains(&pk) && self.paths.contains_key(&pk) {
+                    values.insert(pk, w.value.clone());
+                }
+            }
         }
         self.values = values;
     }
@@ -193,6 +212,15 @@ impl Draft {
 
     pub fn mark_saved(&mut self) {
         self.dirty = false;
+    }
+
+    /// Bind the file to a unit slot and preset name (`[meta] slot`, `name`).
+    pub fn set_slot_name(&mut self, slot: Option<u8>, name: Option<String>) {
+        if self.setup.slot != slot || self.setup.name != name {
+            self.setup.slot = slot;
+            self.setup.name = name;
+            self.dirty = true;
+        }
     }
 
     /// Setup-file path of a key, if it is part of preset files.
@@ -265,6 +293,7 @@ impl Draft {
         let mut s = Setup::from_values(self.model, &values, self.setup.name.clone());
         s.values.retain(|p, _| !p.starts_with("unit."));
         s.model = self.setup.model.clone().or(s.model);
+        s.slot = self.setup.slot;
         self.setup = s;
         self.rebuild();
         self.dirty = true;

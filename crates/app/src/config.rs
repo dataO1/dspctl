@@ -112,6 +112,43 @@ pub fn default_preset_dir() -> PathBuf {
     preset_dir_for(Os::current(), |k| std::env::var_os(k))
 }
 
+/// Environment variable that fixes the preset folder (e.g. set by the Nix
+/// module `programs.dspctl.presetDir`). Wins over the Settings value.
+pub const PRESET_DIR_ENV: &str = "DSPCTL_PRESET_DIR";
+
+/// Where the effective preset folder comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetDirSource {
+    /// `DSPCTL_PRESET_DIR` (read-only in Settings).
+    Env,
+    Settings,
+    Default,
+}
+
+/// Effective preset folder: `DSPCTL_PRESET_DIR` when set and non-empty
+/// (a leading `~/` is expanded with `$HOME`), else the Settings value, else
+/// the platform default.
+pub fn preset_dir_with(
+    os: Os,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    settings: Option<&std::path::Path>,
+) -> (PathBuf, PresetDirSource) {
+    if let Some(v) = env(PRESET_DIR_ENV) {
+        let t = v.to_string_lossy().trim().to_string();
+        if !t.is_empty() {
+            let p = match (t.strip_prefix("~/"), env("HOME")) {
+                (Some(rest), Some(h)) => PathBuf::from(h).join(rest),
+                _ => PathBuf::from(&t),
+            };
+            return (p, PresetDirSource::Env);
+        }
+    }
+    match settings {
+        Some(p) => (p.to_path_buf(), PresetDirSource::Settings),
+        None => (preset_dir_for(os, env), PresetDirSource::Default),
+    }
+}
+
 /// How many reachable addresses are remembered.
 pub const KNOWN_ADDRESSES_MAX: usize = 16;
 
@@ -191,7 +228,16 @@ impl AppConfig {
 
     /// The preset folder: the configured one, else the platform default.
     pub fn preset_dir(&self) -> PathBuf {
-        self.preset_dir.clone().unwrap_or_else(default_preset_dir)
+        self.preset_dir_source().0
+    }
+
+    /// The effective preset folder and where it comes from.
+    pub fn preset_dir_source(&self) -> (PathBuf, PresetDirSource) {
+        preset_dir_with(
+            Os::current(),
+            |k| std::env::var_os(k),
+            self.preset_dir.as_deref(),
+        )
     }
 
     pub fn unit(&self, mac: &str) -> UnitConfig {
@@ -266,10 +312,9 @@ mod tests {
         assert_eq!(back.unit("aa").load_of(3), 16);
         assert_eq!(back.unit("zz"), UnitConfig::default());
         assert_eq!(back.preset_dir, None);
-        assert_eq!(back.preset_dir(), default_preset_dir());
         c.preset_dir = Some(PathBuf::from("/srv/presets"));
         let back: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.preset_dir(), PathBuf::from("/srv/presets"));
+        assert_eq!(back.preset_dir, Some(PathBuf::from("/srv/presets")));
         // Files written before the setting existed still load.
         let old: AppConfig = serde_json::from_str(r#"{"units":{},"last_address":null}"#).unwrap();
         assert_eq!(old.preset_dir, None);
@@ -330,6 +375,47 @@ mod tests {
             );
         }
         assert_eq!(preset_dir_for(Os::Android, env(&[])), p("./dspctl/presets"));
+    }
+
+    #[test]
+    fn preset_dir_precedence_env_settings_default() {
+        let p = |s: &str| PathBuf::from(s);
+        let settings = p("/srv/presets");
+        // Env wins over Settings and the default.
+        assert_eq!(
+            preset_dir_with(
+                Os::Linux,
+                env(&[(PRESET_DIR_ENV, "/env/p"), ("HOME", "/h")]),
+                Some(&settings)
+            ),
+            (p("/env/p"), PresetDirSource::Env)
+        );
+        // `~/` is expanded.
+        assert_eq!(
+            preset_dir_with(
+                Os::Linux,
+                env(&[(PRESET_DIR_ENV, "~/sets"), ("HOME", "/h")]),
+                None
+            ),
+            (p("/h/sets"), PresetDirSource::Env)
+        );
+        // Empty or blank env: ignored.
+        assert_eq!(
+            preset_dir_with(
+                Os::Linux,
+                env(&[(PRESET_DIR_ENV, "  "), ("HOME", "/h")]),
+                Some(&settings)
+            ),
+            (settings.clone(), PresetDirSource::Settings)
+        );
+        // No env, no Settings: the platform default.
+        assert_eq!(
+            preset_dir_with(Os::Linux, env(&[("HOME", "/h")]), None),
+            (
+                p("/h/.local/share/dspctl/presets"),
+                PresetDirSource::Default
+            )
+        );
     }
 
     #[cfg(all(

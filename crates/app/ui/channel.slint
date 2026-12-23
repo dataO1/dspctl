@@ -129,13 +129,14 @@ component EqGraph inherits Rectangle {
 
 // Fixed column widths so the table lines up on every row.
 global Cols {
-    out property <length> num: Theme.compact ? 20px : 28px;
-    out property <length> on: Theme.compact ? 48px : 52px;
-    out property <length> type: Theme.compact ? 80px : Theme.wide ? 180px : 150px;
-    out property <length> freq: Theme.compact ? 68px : Theme.wide ? 130px : 104px;
-    out property <length> q: Theme.compact ? 50px : Theme.wide ? 110px : 84px;
-    out property <length> gain: Theme.compact ? 60px : Theme.wide ? 120px : 96px;
-    out property <length> gap: Theme.compact ? 2px : 6px;
+    // Compact: fits 340 px of card content (360 px phone).
+    out property <length> num: Theme.narrow ? 18px : 28px;
+    out property <length> on: Theme.narrow ? 48px : 52px;
+    out property <length> type: Theme.narrow ? 70px : Theme.wide ? 180px : 150px;
+    out property <length> freq: Theme.narrow ? 62px : Theme.wide ? 130px : 104px;
+    out property <length> q: Theme.narrow ? 42px : Theme.wide ? 110px : 84px;
+    out property <length> gain: Theme.narrow ? 56px : Theme.wide ? 120px : 96px;
+    out property <length> gap: Theme.narrow ? 2px : 6px;
 }
 
 component ColHead inherits Text {
@@ -207,22 +208,22 @@ component BandTable inherits VerticalLayout {
                 pv: b.type;
                 min-w: Cols.type;
                 max-w: Cols.type;
-                font-size: Theme.small;
+                font-size: Theme.narrow ? 11px : Theme.small;
             }
             NumberField {
                 width: Cols.freq;
                 pv: b.freq;
-                font-size: Theme.small;
+                font-size: Theme.narrow ? 11px : Theme.small;
             }
             NumberField {
                 width: Cols.q;
                 pv: b.q;
-                font-size: Theme.small;
+                font-size: Theme.narrow ? 11px : Theme.small;
             }
             NumberField {
                 width: Cols.gain;
                 pv: b.gain;
-                font-size: Theme.small;
+                font-size: Theme.narrow ? 11px : Theme.small;
             }
         }
     }

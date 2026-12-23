@@ -44,7 +44,19 @@ export component SettingsPage inherits Rectangle {
                     font-size: Theme.font;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
+                Text {
+                    text: Ui.preset-dir-note;
+                    color: Ui.preset-dir-env ? Theme.warn : Theme.dim;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+                if Ui.preset-dir-env: Text {
+                    text: Ui.preset-dir;
+                    color: Theme.text;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+                if !Ui.preset-dir-env: HorizontalLayout {
                     spacing: 8px;
                     dir := LineEdit {
                         text: Ui.preset-dir;
@@ -61,7 +73,7 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                HorizontalLayout {
+                if !Ui.preset-dir-env: HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     Btn {

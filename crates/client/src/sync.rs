@@ -53,11 +53,41 @@ pub fn plan(setup: &Setup, model: &Model, unit_defaults: Option<&Setup>) -> Plan
             None => defaults_missing = true,
         }
     }
+    mirror_linked(model, &mut writes);
     links_first(&mut writes);
     Plan {
         writes,
         issues,
         defaults_missing,
+    }
+}
+
+/// On a pair that ends up linked the unit copies every write onto the
+/// partner, so a partner value the setup does not list (a reset) would be
+/// overwritten anyway: plan the listed value for it instead. Both sides
+/// listed with different values are left as they are (the verification
+/// reports them).
+pub fn mirror_linked(model: &Model, writes: &mut [Write]) {
+    use crate::session::{link_key, link_mirrored};
+    let linked = |w: &[Write], ch: u8| {
+        w.iter()
+            .find(|x| x.param.key == link_key(ch))
+            .is_some_and(|x| x.value == Value::Int(1))
+    };
+    let listed: Vec<(Key, Value)> = writes
+        .iter()
+        .filter(|w| !w.default && link_mirrored(model, &w.param.key))
+        .filter(|w| linked(writes, w.param.key.channel))
+        .map(|w| (w.param.key, w.value.clone()))
+        .collect();
+    for (k, v) in listed {
+        let pk = Key {
+            channel: k.channel ^ 1,
+            ..k
+        };
+        if let Some(p) = writes.iter_mut().find(|w| w.param.key == pk && w.default) {
+            p.value = v;
+        }
     }
 }
 
@@ -421,6 +451,35 @@ mod tests {
             Value::Int(1260)
         );
         assert!(p.issues.iter().any(|i| matches!(i, Issue::Clamped { .. })));
+    }
+
+    #[test]
+    fn linked_partner_resets_take_the_listed_value() {
+        let d = unit_defaults();
+        // In 1+2 stay linked (default); only in1.gain is listed.
+        let s =
+            Setup::from_toml("[in1]\ngain = -4.0\n[out1]\nlink = false\ngain = -3.0\n").unwrap();
+        let p = plan(&s, &SBD44_D4, Some(&d));
+        let get = |path: &str| {
+            p.writes
+                .iter()
+                .find(|w| w.path == path)
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(
+            get("in2.gain"),
+            Value::Int(-400),
+            "copied by the unit anyway"
+        );
+        assert_eq!(
+            get("out2.gain"),
+            Value::Int(0),
+            "out1+2 unlinked: reset stays"
+        );
+        // Mixer and names are never mirrored.
+        assert_eq!(get("in2.mute"), get("in1.mute"));
     }
 
     #[test]

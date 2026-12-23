@@ -1,0 +1,305 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Api, Ui, SlotRowUi } from "globals.slint";
+import { Btn, Backdrop, Badge } from "widgets.slint";
+
+// The current preset file and its actions. Shown in the left menu on wide
+// windows and in a drawer on phones; independent of any connection.
+export component PresetSection inherits VerticalLayout {
+    in property <bool> roomy: false;
+    property <length> bh: root.roomy ? Theme.touch : 30px;
+    property <length> fs: root.roomy ? Theme.font : 12px;
+    spacing: 6px;
+    Text {
+        text: "PRESET";
+        color: Theme.dim;
+        font-size: Theme.small;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+    }
+    Text {
+        text: Ui.file-open ? Ui.file-name + (Ui.file-dirty ? "  • unsaved" : "") : "No preset loaded";
+        color: Ui.file-open ? Theme.text : Theme.dim;
+        font-size: root.fs;
+        font-weight: Ui.file-open ? 700 : 400;
+        wrap: word-wrap;
+    }
+    if Ui.file-open && Ui.file-sub != "": Text {
+        text: Ui.file-sub;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    if Ui.file-error != "": Text {
+        text: Ui.file-error;
+        color: Theme.danger;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Btn {
+            text: "Load";
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.open-preset();
+            }
+        }
+        Btn {
+            text: "New";
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.new-preset();
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Btn {
+            text: "Save";
+            primary: Ui.file-dirty;
+            enabled: Ui.file-open;
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Api.save-preset();
+            }
+        }
+        Btn {
+            text: "Save as…";
+            enabled: Ui.file-open;
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.save-preset-as();
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Btn {
+            text: "Close";
+            enabled: Ui.file-open;
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Api.close-preset();
+            }
+        }
+        Btn {
+            text: "Slots…";
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.open-library();
+            }
+        }
+    }
+    if Ui.connected && Ui.file-open: HorizontalLayout {
+        spacing: 4px;
+        Btn {
+            text: "Send to unit";
+            enabled: !Ui.read-only;
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.send-to-unit();
+            }
+        }
+        Btn {
+            text: "Sync…";
+            min-height: root.bh;
+            font-size: root.fs;
+            horizontal-stretch: 1;
+            clicked => {
+                Ui.preset-drawer = false;
+                Api.sync-dialog();
+            }
+        }
+    }
+}
+
+// Phones: the preset section in a drawer over the page.
+export component PresetDrawer inherits Backdrop {
+    TouchArea {
+        clicked => {
+            Ui.preset-drawer = false;
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: min(root.width - 40px, 340px);
+        height: root.height;
+        background: Theme.panel;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+            alignment: start;
+            HorizontalLayout {
+                Text {
+                    text: "dspctl";
+                    color: Theme.accent;
+                    font-size: 20px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Btn {
+                    text: "✕";
+                    clicked => {
+                        Ui.preset-drawer = false;
+                    }
+                }
+            }
+            PresetSection {
+                roomy: true;
+            }
+        }
+    }
+}
+
+// Folder vs unit, per slot: status and Push / Pull / Verify, Sync all.
+export component LibraryDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: Theme.compact ? 8px : 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - (Theme.compact ? 16px : 32px), 760px);
+                height: min(root.height - (Theme.compact ? 16px : 32px), body.preferred-height);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                body := VerticalLayout {
+                    padding: Theme.compact ? 10px : 16px;
+                    spacing: 8px;
+                    Text {
+                        text: Ui.library-title;
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: Ui.library-summary;
+                        color: Theme.dim;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        min-height: 120px;
+                        preferred-height: min(480px, rows.preferred-height);
+                        rows := VerticalLayout {
+                            spacing: 4px;
+                            for r[i] in Ui.library-rows: Rectangle {
+                                background: Theme.panel;
+                                border-radius: 6px;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            width: 28px;
+                                            text: r.slot;
+                                            color: Theme.text;
+                                            font-size: Theme.font;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: r.title;
+                                                color: Theme.text;
+                                                font-size: Theme.font;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: r.detail;
+                                                color: Theme.dim;
+                                                font-size: Theme.small;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                        Badge {
+                                            y: (parent.height - self.height) / 2;
+                                            text: r.status;
+                                            tint: r.level == 0 ? Theme.ok : r.level == 1 ? Theme.warn : r.level == 2 ? Theme.danger : Theme.dim;
+                                        }
+                                    }
+                                    if r.can-push || r.can-pull || r.can-verify: HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        if r.can-push: Btn {
+                                            text: "Push";
+                                            enabled: !Ui.library-busy;
+                                            clicked => {
+                                                Api.library-push(r.slot);
+                                            }
+                                        }
+                                        if r.can-pull: Btn {
+                                            text: "Pull";
+                                            enabled: !Ui.library-busy;
+                                            clicked => {
+                                                Api.library-pull(r.slot);
+                                            }
+                                        }
+                                        if r.can-verify: Btn {
+                                            text: "Verify";
+                                            enabled: !Ui.library-busy;
+                                            clicked => {
+                                                Api.library-verify(r.slot);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if Ui.library-busy: Text {
+                        text: "Working… (reading, writing and verifying the unit)";
+                        color: Theme.accent;
+                        font-size: Theme.font;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Btn {
+                            text: "Sync all to unit (" + Ui.library-sync-count + ")";
+                            primary: Ui.library-sync-count > 0;
+                            enabled: Ui.connected && !Ui.read-only && Ui.library-sync-count > 0 && !Ui.library-busy;
+                            clicked => {
+                                Api.library-sync-all();
+                            }
+                        }
+                        Btn {
+                            text: "Close";
+                            enabled: !Ui.library-busy;
+                            clicked => {
+                                Ui.library-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -27,7 +27,8 @@ reimplemented for interoperability with hardware the authors own.
 | Channel editor | Interactive EQ graph with draggable bands, 15 input / 10 output PEQ bands, crossovers (Butterworth, Bessel, Linkwitz-Riley up to LR48), speaker delay, alignment delay, copy to other channels |
 | Dynamics | Peak limiter with dBu, volt and watt equivalents for your amplifier gain and speaker load, RMS compressor, 4 band-limited compressors |
 | Presets | 100 slots: list, recall, store, rename, power-on preset; complete setup files in TOML; full raw backup and restore |
-| Preset files | Edit setup files without a unit (needs the unit's learned defaults), a preset folder with a file list, and a safe sync on connect: backup and diff first, then Send (temporary), Save to slot (store, recall, verify) or Pull ([details](docs/setup-files.md#in-the-app-preset-files-offline-editing-and-sync)) |
+| Preset files | The preset folder and the unit's slots are one library: every file names its slot (`[meta] slot`), Save stores it verified, a per-slot status (in sync, pending, file only, unit only, unknown) with Sync all / Push / Pull / Verify; files are edited without a unit using its learned defaults; folder via Settings, `DSPCTL_PRESET_DIR` or `programs.dspctl.presetDir` ([details](docs/setup-files.md#in-the-app-preset-files-are-the-units-presets)) |
+| Phones | The same UI adapts to phone sizes: menu and preset section in a drawer, bottom navigation, strips and tables reflow, no horizontal scrolling |
 | Device | Unit name, firmware, status flags, standby and wake, locate, auto-standby, network settings, login |
 | Safety | Output limiter capped at the factory +12.6 dB, read-only mode, firmware/bootloader/factory commands are never sent |
 | Simulator | `dspctl-sim` behaves like the real D4-3500 (measured empty preset, linked pairs, request and reply limits, one controller at a time), so everything can be developed and tested without hardware |
@@ -48,6 +49,7 @@ inputs.dspctl.url = "github:dataO1/dspctl";
 # Home Manager
 imports = [ inputs.dspctl.homeManagerModules.default ];
 programs.dspctl.enable = true;   # optional: unit = "192.168.0.100"; exports DSPCTL_UNIT
+programs.dspctl.presetDir = "~/presets";   # optional: the app's preset folder (DSPCTL_PRESET_DIR)
 
 # or as a plain package
 home.packages = [ inputs.dspctl.packages.${pkgs.system}.dspctl ];

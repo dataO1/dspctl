@@ -6,6 +6,7 @@ pub mod backend;
 pub mod backup;
 pub mod config;
 pub mod curves;
+pub mod library;
 pub mod params;
 pub mod preset;
 pub mod ui;

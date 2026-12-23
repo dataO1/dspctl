@@ -18,8 +18,12 @@ if [[ -z $ipa ]]; then
   if gh release download -R "$repo" -p 'dspctl-*.ipa' -D "$work" 2>/dev/null; then
     ipa=$(ls "$work"/dspctl-*.ipa | head -1)
   else
-    # Name an exact run: without one gh searches every run and can hang.
-    run=$(gh run list -R "$repo" -w ci -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
+    # The ios job runs only on manual dispatch, so take the run of the newest
+    # unexpired IPA artifact from main. Name an exact run: without one gh
+    # searches every run and can hang.
+    run=$(gh api "repos/$repo/actions/artifacts?name=dspctl-ios-unsigned&per_page=30" \
+      --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].workflow_run.id // empty')
+    [[ -n $run ]] || { echo "No IPA artifact on main: run 'gh workflow run ci.yml -R $repo' first." >&2; exit 1; }
     timeout 120 gh run download "$run" -R "$repo" -n dspctl-ios-unsigned -D "$work"
     ipa=$work/dspctl-unsigned.ipa
   fi

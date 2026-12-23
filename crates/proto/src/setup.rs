@@ -71,6 +71,8 @@ pub struct Setup {
     pub partial: bool,
     /// Skin id the file was made for (`[meta] model`), e.g. "1_10_51".
     pub model: Option<String>,
+    /// Preset slot of the unit this file is bound to (`[meta] slot`).
+    pub slot: Option<u8>,
 }
 
 /// Skin id of a model as written in setup files, e.g. "1_10_51".
@@ -324,6 +326,7 @@ impl Setup {
         let mut errors = Vec::new();
         let mut partial = false;
         let mut model = None;
+        let mut slot = None;
         for (k, v) in &table {
             if k == "meta" {
                 if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
@@ -340,6 +343,13 @@ impl Setup {
                 if let Some(m) = v.get("model").and_then(|m| m.as_str()) {
                     model = Some(m.to_string());
                 }
+                match v.get("slot").map(|s| s.as_integer()) {
+                    None => {}
+                    Some(Some(n)) if (1..=255).contains(&n) => slot = Some(n as u8),
+                    Some(_) => {
+                        errors.push("meta.slot: expected a preset slot number (1-255)".into())
+                    }
+                }
                 continue;
             }
             match v {
@@ -355,6 +365,7 @@ impl Setup {
                 values,
                 partial,
                 model,
+                slot,
             })
         } else {
             Err(errors.join("\n"))
@@ -382,6 +393,9 @@ impl Setup {
             "model = {:?}\n",
             self.model.clone().unwrap_or_else(|| skin_id(model))
         ));
+        if let Some(n) = self.slot {
+            out.push_str(&format!("slot = {n}\n"));
+        }
         if self.partial {
             out.push_str("mode = \"partial\"\n");
         }
@@ -426,6 +440,7 @@ impl Setup {
             values: out,
             partial: false,
             model: Some(skin_id(model)),
+            slot: None,
         }
     }
 
@@ -448,6 +463,7 @@ impl Setup {
             values: out,
             partial: false,
             model: Some(skin_id(model)),
+            slot: None,
         }
     }
 
@@ -763,6 +779,21 @@ mod tests {
         let (writes, issues) = s.resolve(&SBD44_D4);
         assert!(writes.is_empty());
         assert_eq!(issues.len(), 3);
+    }
+
+    #[test]
+    fn slot_roundtrips_and_is_validated() {
+        let s = Setup::from_toml("[meta]\nname = \"A\"\nslot = 7\n").unwrap();
+        assert_eq!(s.slot, Some(7));
+        let back = Setup::from_toml(&s.to_toml(&SBD44_D4)).unwrap();
+        assert_eq!(back.slot, Some(7));
+        assert_eq!(Setup::from_toml("[meta]\n").unwrap().slot, None);
+        for bad in ["0", "256", "\"7\"", "1.5"] {
+            assert!(
+                Setup::from_toml(&format!("[meta]\nslot = {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

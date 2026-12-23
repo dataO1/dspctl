@@ -54,6 +54,7 @@ export component Card inherits Rectangle {
             font-size: Theme.small;
             font-weight: 700;
             letter-spacing: 0.5px;
+            wrap: word-wrap;
         }
         @children
     }
@@ -432,7 +433,9 @@ export component PCtl inherits HorizontalLayout {
         pv: root.pv;
         horizontal-stretch: 1;
     }
-    if root.show-sub && root.pv.sub != "": Text {
+    // Phones: the hint goes on its own line (ParamRow / Field), so a row
+    // never gets wider than the screen.
+    if root.show-sub && root.pv.sub != "" && !Theme.compact: Text {
         text: root.pv.sub;
         color: Theme.dim;
         font-size: Theme.small;
@@ -464,6 +467,12 @@ export component ParamRow inherits VerticalLayout {
         if root.pv.widget != 5: Rectangle {
             horizontal-stretch: 1;
         }
+    }
+    if Theme.compact && root.pv.sub != "": Text {
+        text: root.pv.sub;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
     }
     if root.pv.note != "": Text {
         text: root.pv.note;
@@ -502,6 +511,12 @@ export component Field inherits VerticalLayout {
             glyph: root.glyph;
             show-sub: root.show-sub;
         }
+    }
+    if Theme.compact && root.show-sub && root.pv.sub != "": Text {
+        text: root.pv.sub;
+        color: Theme.dim;
+        font-size: Theme.small;
+        wrap: word-wrap;
     }
 }
 
@@ -699,10 +714,13 @@ export component PickDialog inherits Backdrop {
                         font-size: Theme.title;
                         font-weight: 700;
                     }
-                    ScrollView {
+                    psv := ScrollView {
                         VerticalLayout {
+                            width: psv.visible-width;
+                            alignment: start;
                             spacing: 4px;
                             for opt[i] in Ui.pick-options: Btn {
+                                min-width: 0;
                                 text: opt;
                                 active: i == Ui.pick-current;
                                 clicked => {
@@ -1093,12 +1111,26 @@ export component SyncDialog inherits Backdrop {
                             }
                         }
                     }
-                    HorizontalLayout {
+                    if !Theme.compact: HorizontalLayout {
                         spacing: 8px;
                         Combo {
                             pv: Ui.sync-slot-pv;
                             min-w: 180px;
                             max-w: 280px;
+                        }
+                        LineEdit {
+                            text <=> Ui.sync-name;
+                            min-height: Theme.touch;
+                            font-size: Theme.font;
+                            placeholder-text: "preset name (16 characters)";
+                        }
+                    }
+                    if Theme.compact: VerticalLayout {
+                        spacing: 6px;
+                        Combo {
+                            pv: Ui.sync-slot-pv;
+                            min-w: 120px;
+                            max-w: 1000px;
                         }
                         LineEdit {
                             text <=> Ui.sync-name;
@@ -1118,13 +1150,14 @@ export component SyncDialog inherits Backdrop {
                         color: Theme.accent;
                         font-size: Theme.font;
                     }
-                    HorizontalLayout {
+                    if !Theme.compact: HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
                         Btn {
                             text: "Send (temporary)";
                             primary: true;
                             enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            min-height: Theme.touch;
                             clicked => {
                                 Api.sync-send();
                             }
@@ -1132,6 +1165,7 @@ export component SyncDialog inherits Backdrop {
                         Btn {
                             text: "Save to slot";
                             enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            min-height: Theme.touch;
                             clicked => {
                                 Api.sync-store(Ui.sync-name);
                             }
@@ -1139,17 +1173,19 @@ export component SyncDialog inherits Backdrop {
                         Btn {
                             text: "Pull from unit";
                             enabled: Ui.sync-can-pull && !Ui.sync-busy;
+                            min-height: Theme.touch;
                             clicked => {
                                 Api.sync-pull();
                             }
                         }
                     }
-                    HorizontalLayout {
+                    if !Theme.compact: HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
                         Btn {
                             text: "Discard file, use unit";
                             enabled: !Ui.sync-busy;
+                            min-height: Theme.touch;
                             clicked => {
                                 Api.sync-discard();
                             }
@@ -1157,6 +1193,51 @@ export component SyncDialog inherits Backdrop {
                         Btn {
                             text: "Keep editing offline";
                             enabled: !Ui.sync-busy;
+                            min-height: Theme.touch;
+                            clicked => {
+                                Api.sync-close();
+                            }
+                        }
+                    }
+                    if Theme.compact: VerticalLayout {
+                        spacing: 6px;
+                        Btn {
+                            text: "Send (temporary)";
+                            primary: true;
+                            enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            min-height: Theme.touch;
+                            clicked => {
+                                Api.sync-send();
+                            }
+                        }
+                        Btn {
+                            text: "Save to slot";
+                            enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            min-height: Theme.touch;
+                            clicked => {
+                                Api.sync-store(Ui.sync-name);
+                            }
+                        }
+                        Btn {
+                            text: "Pull from unit";
+                            enabled: Ui.sync-can-pull && !Ui.sync-busy;
+                            min-height: Theme.touch;
+                            clicked => {
+                                Api.sync-pull();
+                            }
+                        }
+                        Btn {
+                            text: "Discard file, use unit";
+                            enabled: !Ui.sync-busy;
+                            min-height: Theme.touch;
+                            clicked => {
+                                Api.sync-discard();
+                            }
+                        }
+                        Btn {
+                            text: "Keep editing offline";
+                            enabled: !Ui.sync-busy;
+                            min-height: Theme.touch;
                             clicked => {
                                 Api.sync-close();
                             }

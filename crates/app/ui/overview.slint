@@ -5,13 +5,16 @@ import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader,
 // ---- preset bar ---------------------------------------------------------------
 
 component PresetBar inherits Card {
-    title: "PRESET" + (Ui.preset-changed ? "  ·  modified since recall" : "");
-    if !Theme.compact: HorizontalLayout {
-        spacing: 8px;
+    // Recall only: storing goes through the preset files (menu: Preset), so
+    // the folder and the unit's slots stay the same.
+    title: "UNIT PRESET" + (Ui.preset-changed ? "  ·  modified since recall" : "");
+    HorizontalLayout {
+        spacing: Theme.compact ? 6px : 8px;
         Combo {
             pv: Ui.preset-pv;
-            min-w: 240px;
+            min-w: Theme.compact ? 160px : 240px;
             max-w: 360px;
+            horizontal-stretch: 1;
         }
         Btn {
             text: "Recall";
@@ -19,120 +22,6 @@ component PresetBar inherits Card {
             enabled: Ui.connected && !Ui.read-only;
             clicked => {
                 Api.recall-selected();
-            }
-        }
-        Btn {
-            text: "Store…";
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.store-dialog();
-            }
-        }
-        Rectangle {
-            horizontal-stretch: 1;
-        }
-        Btn {
-            text: "Save to file…";
-            enabled: Ui.connected;
-            clicked => {
-                Api.save-file();
-            }
-        }
-        Btn {
-            text: "Load from file…";
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.load-file();
-            }
-        }
-    }
-    if Theme.compact: VerticalLayout {
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 6px;
-            Combo {
-                pv: Ui.preset-pv;
-                min-w: 200px;
-                max-w: 260px;
-                horizontal-stretch: 1;
-            }
-            Btn {
-                text: "Recall";
-                primary: true;
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.recall-selected();
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            Btn {
-                text: "Store…";
-                horizontal-stretch: 1;
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.store-dialog();
-                }
-            }
-            Btn {
-                text: "Save file";
-                horizontal-stretch: 1;
-                enabled: Ui.connected;
-                clicked => {
-                    Api.save-file();
-                }
-            }
-            Btn {
-                text: "Load file";
-                horizontal-stretch: 1;
-                enabled: Ui.connected && !Ui.read-only;
-                clicked => {
-                    Api.load-file();
-                }
-            }
-        }
-    }
-}
-
-// ---- preset file bar (a file is open) ---------------------------------------
-
-component FileBar inherits Card {
-    title: Ui.file-target ? "PRESET FILE · EDITS CHANGE ONLY THE FILE" : "PRESET FILE · EDITS GO TO THE UNIT";
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: Ui.file-title;
-            color: Theme.text;
-            font-size: Theme.font;
-            font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-        Btn {
-            text: "Save";
-            primary: Ui.file-dirty;
-            clicked => {
-                Api.save-preset();
-            }
-        }
-        if !Theme.compact: Btn {
-            text: "Save as…";
-            clicked => {
-                Api.save-preset-as();
-            }
-        }
-        if Ui.connected: Btn {
-            text: "Sync…";
-            clicked => {
-                Api.sync-dialog();
-            }
-        }
-        Btn {
-            text: "Close";
-            clicked => {
-                Api.close-preset();
             }
         }
     }
@@ -143,7 +32,8 @@ component FileBar inherits Card {
 component VStrip inherits Rectangle {
     in property <Strip> s;
     in property <MeterV> m;
-    width: Theme.compact ? 104px : Theme.wide ? 140px : 116px;
+    in property <length> w: Theme.compact ? 104px : Theme.wide ? 140px : 116px;
+    width: root.w;
     height: Theme.wide ? 660px : 470px;
     background: Theme.panel;
     border-radius: 8px;
@@ -259,6 +149,37 @@ component Console inherits HorizontalLayout {
     }
 }
 
+// Strips of one group (inputs or outputs) wrapped into rows that fit the
+// width: no horizontal scrolling on narrow windows.
+component StripGrid inherits Rectangle {
+    in property <[Strip]> strips;
+    in property <[MeterV]> meters;
+    in property <string> title;
+    property <length> gap: 6px;
+    property <length> min-w: Theme.compact ? 104px : 116px;
+    // As many per row as fit, then balanced (4 strips: 2 + 2, not 3 + 1).
+    property <int> fit: max(1, min(root.strips.length, floor((root.width + root.gap) / (root.min-w + root.gap))));
+    property <int> rows: ceil(root.strips.length / root.fit);
+    property <int> cols: max(1, ceil(root.strips.length / root.rows));
+    property <length> sw: (root.width - root.gap * (root.cols - 1)) / root.cols;
+    property <length> sh: 470px;
+    height: 18px + root.rows * (root.sh + root.gap);
+    Text {
+        y: 0;
+        text: root.title;
+        color: Theme.dim;
+        font-size: Theme.small;
+        font-weight: 700;
+    }
+    for st[i] in root.strips: VStrip {
+        x: mod(i, root.cols) * (root.sw + root.gap);
+        y: 18px + floor(i / root.cols) * (root.sh + root.gap);
+        w: min(root.sw, 180px);
+        s: st;
+        m: root.meters[i];
+    }
+}
+
 // ---- routing matrix -------------------------------------------------------------
 
 component XCell inherits Rectangle {
@@ -344,7 +265,7 @@ component MiniMeter inherits Rectangle {
 }
 
 component RoutingCard inherits Card {
-    title: "ROUTING · rows = outputs, columns = inputs";
+    title: Theme.compact ? "ROUTING · rows out, columns in" : "ROUTING · rows = outputs, columns = inputs";
     property <length> label-w: Theme.compact ? 52px : 96px;
     HorizontalLayout {
         spacing: 6px;
@@ -400,7 +321,7 @@ component RoutingCard inherits Card {
         Btn {
             text: "Clear routing";
             danger: true;
-            enabled: Ui.connected && !Ui.read-only;
+            enabled: Ui.file-target || (Ui.connected && !Ui.read-only);
             clicked => {
                 Api.mixer-preset(3);
             }
@@ -436,7 +357,6 @@ export component OverviewPage inherits Rectangle {
                         tint: Ui.temp-level == 2 ? Theme.danger : Ui.temp-level == 1 ? Theme.warn : Theme.dim;
                     }
                 }
-                if Ui.file-open: FileBar { }
                 if Ui.connected && !Ui.file-target: PresetBar { }
                 if Ui.sync-text != "": Text {
                     text: Ui.sync-text;
@@ -451,14 +371,20 @@ export component OverviewPage inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                 }
-                if !Theme.wide: csv := ScrollView {
-                    height: 470px + 14px;
-                    content-width: max(csv.visible-width, (Theme.compact ? 104px : 116px) * 8 + 6px * 8 + 2px);
-                    content-height: 470px;
-                    HorizontalLayout {
-                        alignment: start;
-                        Console { }
-                    }
+                // All strips in one row when they fit, else wrapped per group.
+                if !Theme.wide && sv.visible-width - 32px >= (Ui.inputs.length + Ui.outputs.length) * 122px + 8px: HorizontalLayout {
+                    alignment: start;
+                    Console { }
+                }
+                if !Theme.wide && sv.visible-width - 32px < (Ui.inputs.length + Ui.outputs.length) * 122px + 8px: StripGrid {
+                    title: "INPUTS";
+                    strips: Ui.inputs;
+                    meters: Ui.meters-in;
+                }
+                if !Theme.wide && sv.visible-width - 32px < (Ui.inputs.length + Ui.outputs.length) * 122px + 8px: StripGrid {
+                    title: "OUTPUTS";
+                    strips: Ui.outputs;
+                    meters: Ui.meters-out;
                 }
                 if !Theme.wide: RoutingCard { }
             }

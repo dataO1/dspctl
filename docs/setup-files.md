@@ -53,54 +53,73 @@ reports anything the unit clamped. `diff` and `apply` mark values that are
 not in the file and go back to their default with `(default)`. `--store N` saves the result into preset
 slot N afterwards.
 
-## In the app: preset files, offline editing and sync
+## In the app: preset files are the unit's presets
 
-The GUI edits setup files without a unit (page **Presets**: Open, New from
-unit defaults, Save, Save as, Close; the list shows every `.toml` in the
-preset folder with the model it names).
+The preset folder and the unit's preset slots are one library. Every file
+names its slot (`[meta] slot = 7`); the file name is free. The folder is the
+source of truth (keep it in git): **Save** writes the file and, with a unit
+connected, stores it into its slot (apply, store, recall, re-read; only
+`0 differ` counts). Saved without a unit, the slot is *pending* until the
+next connection. Two files with the same slot (same model) are an error,
+shown in the preset section, and that slot is never synced. Read-only
+factory slots are never written; a file there is an export.
 
-- **Offline editing** needs the file's model (`[meta] model`) and that
-  model's learned defaults, cached by an earlier contact with such a unit
-  (`dspctl defaults learn --yes`, or a complete setup applied from the app or
-  CLI). Without them the file is refused: dspctl never falls back to generic
+- **Preset section** (left menu; on phones the ☰ button): the current file
+  with model, slot, status and unsaved marker; Load (the folder's files, or
+  the file dialog on desktop), New (from the unit's learned defaults), Save,
+  Save as, Close, Slots…; with a unit also Send to unit and Sync….
+- **Offline editing** needs the file's model and that model's learned
+  defaults (`dspctl defaults learn --yes`, or a complete setup applied once).
+  Without them the file is refused; dspctl never falls back to generic
   defaults. Edits change only the in-app copy (header `Preset: x.toml
-  (unsaved)`), clamped and mirrored onto linked partners like the unit does.
-  Save writes the file in this format, keeping `[meta]` name and model.
-  Unsaved changes are confirmed before they are discarded.
-- **Connecting with a file open never writes.** The app reads the unit,
-  writes an automatic backup (to the setups folder) and shows what differs
-  (`unit value -> file value`, `(default)` for resets). Then:
-  - **Send (temporary)** writes the file to the live state only (links
-    first, complete mode with the unit's learned defaults), re-reads and
-    reports `N of M differ`. Nothing is stored.
-  - **Save to slot** applies, stores into the chosen slot with the name,
-    recalls the slot, re-reads and diffs; only `0 differ` counts as success.
-    Overwriting a named slot asks first; read-only factory slots are refused.
-    `comp.*` values the unit derives on recall are reported, not counted.
-  - **Pull from unit** replaces the file copy with the unit's state (unsaved).
-  - **Discard file, use unit** / **Keep editing offline**.
+  (unsaved)`), clamped and copied onto linked partners like the unit does.
+- **Live edits stay temporary.** Send (or edits while connected) changes
+  only the unit's live state: it is undone by a recall, and by a power cycle
+  when the startup preset is a slot. With "last setting" the sync dialog
+  warns and offers to set the startup preset to a slot.
+- **Connecting never writes.** With a file open, the app reads the unit,
+  writes a backup and shows the diff (Send, Save to slot, Pull from unit,
+  Discard file, Keep editing offline). Without a file, the **Slots** dialog
+  opens when folder files need attention.
+- **Slots dialog** (folder vs unit, per slot): *in sync*, *pending* (file
+  changed since it was last stored), *file only* (slot empty on the unit),
+  *unit only* (named user slot without a file), *unknown*, *factory*,
+  *duplicate*. **Sync all to unit** stores every pending and file-only slot
+  (backup first, the confirmation lists the named slots it overwrites, the
+  slot active before is recalled at the end). Per slot: **Push** (file to
+  slot), **Pull** (slot to file; a unit-only slot becomes a new file
+  `<name>-slotN.toml`), **Verify**.
 
-  After Send or Save to slot, edits go live again with the file still open.
-- **Power cycle:** a temporary Send is undone only if the unit's startup
-  preset is a slot. With "last setting" the dialog warns and offers to set
-  the startup preset to the selected slot.
-- **Refused:** a file for another model than the unit's reported skin,
-  files with errors (unknown parameters, wrong types), and read-only
-  connections (read-only mode, or a unit that does not report its model
-  firmware). The output limiter stays capped at +12.6 dB.
+How the unit side is known: the protocol cannot read a stored preset
+without recalling it (the vendor's own "backup all presets" recalls every
+slot). dspctl keeps a **sync ledger** per unit (MAC) in its data folder
+(`ledger.json` next to `defaults/`): for every slot it stored or verified,
+the content hash of the file and the slot name the unit reported. A slot
+whose name changed since, or that the ledger does not know, is *unknown*;
+**Verify** recalls it (the sound changes), compares it with the file,
+records the result and recalls the slot that was active before. **Pull**
+recalls the same way.
 
-The preset folder is set in **Settings**. Default: `$DSPCTL_DATA_DIR/presets`
-if set (Android sets it to the app's data folder), else Linux
-`$XDG_DATA_HOME/dspctl/presets` or `~/.local/share/dspctl/presets`, macOS and
-iOS `~/Library/Application Support/dspctl/presets`, Windows
-`%APPDATA%\dspctl\presets`.
+### Preset folder
+
+Precedence: `DSPCTL_PRESET_DIR` (set and non-empty; a leading `~/` is
+expanded) > the folder chosen in Settings > the platform default. When the
+variable is set, Settings shows the folder read-only with its source.
+Defaults: `$DSPCTL_DATA_DIR/presets` if set (Android sets it to the app's
+data folder), else Linux `$XDG_DATA_HOME/dspctl/presets` or
+`~/.local/share/dspctl/presets`, macOS and iOS
+`~/Library/Application Support/dspctl/presets`, Windows
+`%APPDATA%\dspctl\presets`. With Home Manager:
+`programs.dspctl.presetDir = "~/presets";` (wraps `dspctl-app` with the
+variable, so it also applies when started from a launcher).
 
 ## Format
 
 ```toml
 [meta]
-name = "Party"                 # preset name used by --store
-model = "1_10_51"              # optional: refuse units of another model (skin id)
+name = "Party"                 # preset name used by --store and the app
+model = "1_10_51"              # refuse units of another model (skin id); the app needs it
+slot = 7                       # the unit slot this file belongs to (app library), 1-100
 mode = "complete"              # default; "partial" writes only listed values
 
 [in1]
