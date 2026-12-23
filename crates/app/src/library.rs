@@ -626,6 +626,35 @@ async fn load_slot(h: &UnitHandle, slot: u8) -> Result<(), String> {
         .map_err(|e| format!("Reading preset {slot} failed: {e}"))
 }
 
+/// Record that `slot` holds `setup` (verified by the caller against the
+/// unit's live state right after recalling the slot).
+pub fn record_verified(
+    h: &UnitHandle,
+    setup: &Setup,
+    file_model: &'static Model,
+    file_name: String,
+    slot: u8,
+    ledger: &Path,
+) {
+    let name = h
+        .state()
+        .text(&slot_name_key(slot))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let mut l = Ledger::load(ledger);
+    l.record(
+        &h.announcement().mac,
+        slot,
+        SlotRecord {
+            hash: content_hash(setup, file_model),
+            name,
+            file: Some(file_name),
+            at: backup::utc_now(),
+        },
+    );
+    let _ = l.save(ledger);
+}
+
 /// Verify slot: recall it (the audio changes), compare with the file, record
 /// the result in the ledger, then recall the slot that was active before.
 pub async fn verify_slot(

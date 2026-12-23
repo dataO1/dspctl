@@ -260,6 +260,9 @@ pub struct App {
     adopt_slot: Option<u8>,
     /// The open preset was copied from this unit slot (no file yet).
     pulled_slot: Option<u8>,
+    /// The open preset is being written to the unit's live state (edits
+    /// wait until it is there).
+    going_live: bool,
     /// Active solo: the channel and the mutes to restore.
     solo: Option<(u8, Vec<(Key, Value)>)>,
 }
@@ -384,6 +387,7 @@ impl App {
             queued: None,
             adopt_slot: None,
             pulled_slot: None,
+            going_live: false,
             solo: None,
         };
         let app = Rc::new(RefCell::new(app));
@@ -551,6 +555,9 @@ impl App {
         {
             return false;
         }
+        if self.going_live {
+            return false;
+        }
         if self.file_target() {
             return self.values.contains_key(key)
                 && self
@@ -568,7 +575,7 @@ impl App {
 
     /// The editor pages accept edits (file target, or a writable unit).
     fn editable(&self) -> bool {
-        self.file_target() || (self.live() && !self.effective_read_only())
+        !self.going_live && (self.file_target() || (self.live() && !self.effective_read_only()))
     }
 
     /// The connected unit's values, whatever the editor target is.
@@ -2942,9 +2949,6 @@ impl App {
                 }
                 self.update_meter_want();
                 self.library_on_sync = true;
-                if file {
-                    self.start_prepare();
-                }
                 self.ui(|u| u.set_connect_error(ss("")));
                 self.dirty = true;
             }
@@ -3935,9 +3939,7 @@ impl App {
         if page == 0 || page == 3 {
             self.ui(|u| u.set_page(1));
         }
-        if self.handle.is_some() {
-            self.start_prepare();
-        }
+        self.go_live(false, None);
         self.refresh_library_files();
         self.dirty = true;
     }
@@ -4757,14 +4759,18 @@ impl App {
         let _ = l.save(&path);
         self.refresh_library_files();
         if let Some(n) = self.adopt_slot.take() {
-            self.adopt_recalled(n);
+            self.adopt_recalled(n, true);
+        } else if self.file_target() {
+            // A preset open from before (offline edits included): the unit
+            // plays what the editor shows.
+            self.go_live(true, None);
         } else if self.library_on_sync && self.draft.is_none()
             && let Some(n) = self.current_slot()
             && !Self::slot_empty(&self.preset_slot_name(n))
         {
             // First contact without an open preset: open the unit's current
             // slot (no recall: the unit already plays it).
-            self.adopt_recalled(n);
+            self.adopt_recalled(n, false);
         }
         if std::mem::take(&mut self.library_on_sync) && self.draft.is_none() {
             let (_, rows) = self.library_rows();
@@ -4840,7 +4846,9 @@ impl App {
                 self.toast(format!("Saved {fname}. Slot {slot} already holds it."), false);
                 false
             }
-            Some((_, SlotStatus::Unknown, Some(name))) => {
+            Some((_, SlotStatus::Unknown, Some(name)))
+                if !name.trim().eq_ignore_ascii_case(d.preset_name().trim()) =>
+            {
                 self.confirm(
                 &format!("Overwrite preset {slot} \"{name}\"?"),
                 &format!("Slot {slot} holds \"{name}\", which this app cannot match to {fname}. Saving stores the file there (apply, store, recall, verify); the preset now in the slot is replaced."),
@@ -5426,7 +5434,10 @@ impl App {
         }
         if let Some(p) = file {
             match Draft::open(&p, &defaults::cache_dir()) {
-                Ok(d) => self.set_slot_draft(d, true, None),
+                Ok(d) => {
+                    self.set_slot_draft(d, true, None);
+                    self.go_live(false, None);
+                }
                 Err(e) => self.toast(format!("Cannot open {}: {e}", p.display()), true),
             }
             return;
@@ -5445,7 +5456,19 @@ impl App {
         match Draft::new_from_defaults(m, &defaults::cache_dir()) {
             Ok(mut d) => {
                 d.set_slot_name(Some(n), Some(format!("Preset {n}")));
+                // A blank preset has no crossover: start with the outputs
+                // muted so it never sends full range to a driver.
+                for i in 0..m.outputs {
+                    let _ = d.edit(Self::ck(&model::MUTE, OUTPUT_BASE + i, 0), Value::Int(1));
+                }
                 self.set_slot_draft(d, true, None);
+                if self.live() {
+                    self.toast(
+                        format!("Preset {n} is blank (no crossover): the outputs start muted. Unmute them once the crossover is set."),
+                        false,
+                    );
+                }
+                self.go_live(false, None);
             }
             Err(e) => self.confirm("Cannot start a preset", &e.to_string(), "Close", false, |_| {}),
         }
@@ -5453,7 +5476,7 @@ impl App {
 
     /// The read after a recall of `n` is complete: open the slot's file (or a
     /// copy of the unit's preset when there is none) and edit the unit live.
-    fn adopt_recalled(&mut self, n: u8) {
+    fn adopt_recalled(&mut self, n: u8, recalled: bool) {
         let (_, rows) = self.library_rows();
         let row = rows.into_iter().find(|r| r.slot == n);
         let file = row
@@ -5468,16 +5491,16 @@ impl App {
                     // The unit holds the file's content: edit it live. Else
                     // the file stays the target until Save stores it.
                     let file_target = status != Some(SlotStatus::InSync);
-                    if file_target {
-                        self.toast(
-                            format!(
-                                "Preset {n} recalled, but the unit's copy differs from {}. Edits go to the file; Save stores it to slot {n}.",
-                                d.file_name()
-                            ),
-                            true,
-                        );
-                    }
                     self.set_slot_draft(d, file_target, None);
+                    // Not known to match: write the file's differences live.
+                    // Right after a recall, none means the slot holds the
+                    // file (recorded); without a recall the live state may
+                    // hold unstored changes, so back it up first.
+                    if recalled {
+                        self.go_live(false, Some(n));
+                    } else {
+                        self.go_live(true, None);
+                    }
                 }
                 Err(e) => self.toast(format!("Cannot open {}: {e}", p.display()), true),
             }
@@ -5502,6 +5525,91 @@ impl App {
                 );
             }
         }
+    }
+
+    /// While connected the unit plays what the editor shows: write the open
+    /// preset's differences to the unit's live state (not stored), then edit
+    /// the unit live (mirrored into the preset; the file changes on Save).
+    /// `backup`: first save the unit's live state (it may hold changes no
+    /// file has). `recalled`: the slot just recalled; when nothing differs
+    /// it holds the file, which the ledger records.
+    fn go_live(&mut self, backup: bool, recalled: Option<u8>) {
+        if !self.file_target() || !self.live() || self.effective_read_only() || self.going_live {
+            return;
+        }
+        let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
+            return;
+        };
+        if !preset::models_match(&d.setup, d.model, h.announcement().skin) {
+            return;
+        }
+        let (setup, model, ro) = (d.setup.clone(), d.model, self.read_only);
+        let fname = d.file_name();
+        let has_file = d.path.is_some() && !d.is_dirty();
+        let backups = self.backup_dir.clone();
+        self.going_live = true;
+        self.dirty = true;
+        backend::spawn(
+            async move {
+                if backup {
+                    library::backup_live(&h, &backups).await?;
+                }
+                let r = preset::send(h.clone(), setup.clone(), model, defaults::cache_dir(), ro).await?;
+                if let Some(n) = recalled
+                    && has_file
+                    && r.0.changed == 0
+                    && r.1.ok()
+                {
+                    library::record_verified(&h, &setup, model, fname, n, &library::ledger_path());
+                }
+                Ok(r)
+            },
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_live(r)
+                })
+            },
+        );
+    }
+
+    fn on_live(
+        &mut self,
+        r: Result<
+            (
+                dspctl_client::sync::ApplyReport,
+                dspctl_client::sync::Verify,
+            ),
+            String,
+        >,
+    ) {
+        self.going_live = false;
+        match r {
+            Ok((ap, v)) => {
+                if self.draft.is_some() && self.handle.is_some() {
+                    self.set_file_target(false);
+                }
+                if !v.ok() {
+                    let mut msg = format!(
+                        "The unit differs from the preset after sending it: {}.",
+                        v.summary()
+                    );
+                    msg.push_str(&Self::differ_text(&v));
+                    self.toast(msg, true);
+                } else if ap.changed > 0 {
+                    self.toast(
+                        format!("{} value(s) sent to the unit (live, not stored).", ap.changed),
+                        false,
+                    );
+                }
+                self.refresh_library_files();
+            }
+            Err(e) => self.toast(
+                format!("The preset is not on the unit: {e} Edits change only the preset."),
+                true,
+            ),
+        }
+        self.dirty = true;
     }
 
     /// Make `d` the open preset. `file_target`: edits go to the file (else to
