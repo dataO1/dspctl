@@ -30,7 +30,7 @@ pub const STARTUP_LAST: i64 = 252;
 /// verification read (the same settle as learning defaults).
 const RECALL_SETTLE: Duration = Duration::from_secs(1);
 /// Time the unit needs after a store command before a recall sees it.
-const STORE_SETTLE: Duration = Duration::from_secs(3);
+pub const STORE_SETTLE: Duration = Duration::from_secs(3);
 
 /// Writes that make a unit match a setup.
 #[derive(Debug, Clone, Default)]

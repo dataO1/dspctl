@@ -266,6 +266,11 @@ pub struct App {
     going_live: bool,
     /// The unit's alignment may differ from the session's: re-apply it.
     align_due: bool,
+    /// Once the open preset is live, store it silently into this slot (it
+    /// has changes the unit's slot lacks).
+    store_after_live: Option<u8>,
+    /// The connect-time preset sync runs (its loads must not restart it).
+    connect_syncing: bool,
     /// Active solo: the channel and the mutes to restore.
     solo: Option<(u8, Vec<(Key, Value)>)>,
 }
@@ -392,6 +397,8 @@ impl App {
             pulled_slot: None,
             going_live: false,
             align_due: false,
+            store_after_live: None,
+            connect_syncing: false,
             solo: None,
         };
         let app = Rc::new(RefCell::new(app));
@@ -2989,6 +2996,9 @@ impl App {
         self.stop_solo(true);
         self.solo = None;
         self.adopt_slot = None;
+        self.connect_syncing = false;
+        self.going_live = false;
+        self.store_after_live = None;
         // A file associated with the unit stays open: edits go to it again.
         if self.handle.is_some() && self.draft.is_some() && !self.edit_file {
             self.set_file_target(true);
@@ -4420,8 +4430,10 @@ impl App {
         self.sync_busy(true);
         self.ui(|u| u.set_library_busy(true));
         self.toast(format!("Storing {file} into preset {slot}…"), false);
+        // Silent: store without the recall check (no audio change); the
+        // slot is checked on its next load.
         backend::spawn(
-            library::push(
+            library::push_silent(
                 h,
                 setup,
                 model,
@@ -4431,72 +4443,36 @@ impl App {
                 library::ledger_path(),
                 ro,
             ),
-            |r| {
+            move |r| {
                 with_app(|a| {
                     a.tick();
-                    a.on_stored(r)
+                    a.on_stored_silent(slot, r)
                 })
             },
         );
     }
 
-    fn on_stored(&mut self, r: Result<dspctl_client::sync::StoreReport, String>) {
+    fn on_stored_silent(&mut self, slot: u8, r: Result<(), String>) {
         self.align_due = true;
+        self.sync_busy(false);
         self.ui(|u| u.set_library_busy(false));
+        self.reread_preset_names();
         self.refresh_library_files();
         match r {
-            Ok(rep) => {
+            Ok(()) => {
                 self.close_sync_dialog();
                 self.sync_check = None;
-                self.set_file_target(false);
-                self.reread_preset_names();
-                let v = &rep.verify;
-                let mut msg = if rep.ok() {
-                    format!(
-                        "Stored to preset {}, recalled and re-read: {}. The preset matches the file.",
-                        rep.slot,
-                        v.summary()
-                    )
-                } else {
-                    format!(
-                        "Stored to preset {} and recalled, but the re-read does not match the file: {}. Treat the store as failed.",
-                        rep.slot,
-                        v.summary()
-                    )
-                };
-                msg.push_str(&Self::differ_text(v));
-                if !v.derived.is_empty() {
-                    msg.push_str(&format!(
-                        "\n{} compressor value(s) (comp.*) differ: the unit derives them from the limiter on every recall; not counted.",
-                        v.derived.len()
-                    ));
+                if self.draft.is_some() && self.handle.is_some() {
+                    self.set_file_target(false);
                 }
                 self.pulled_slot = None;
-                if rep.ok() {
-                    // Success needs no dialog: the slot status says it.
-                    self.toast(format!("Saved and stored to preset {} (verified).", rep.slot), false);
-                    if self.queued.is_some() {
-                        self.run_queued();
-                    }
-                } else {
-                    self.queued = None;
-                    self.confirm(
-                        if rep.ok() {
-                            "Saved to slot"
-                        } else {
-                            "Save to slot NOT verified"
-                        },
-                        &msg,
-                        "OK",
-                        !rep.ok(),
-                        |_| {},
-                    );
+                self.toast(format!("Stored to preset {slot}."), false);
+                if self.queued.is_some() {
+                    self.run_queued();
                 }
             }
             Err(e) => {
                 self.queued = None;
-                self.sync_busy(false);
-                self.ui(|u| u.set_sync_refusal(ss(&e)));
                 self.toast(e, true);
             }
         }
@@ -4775,6 +4751,9 @@ impl App {
     /// show the library when something needs attention (no file open; with
     /// a file open the sync dialog comes up instead).
     fn on_full_read(&mut self) {
+        if self.connect_syncing {
+            return;
+        }
         let Some(h) = self.handle.clone() else { return };
         let ro = self
             .unit_vals()
@@ -4787,6 +4766,15 @@ impl App {
         l.touch(&h.announcement().mac, h.model(), ro);
         let _ = l.save(&path);
         self.refresh_library_files();
+        if self.library_on_sync && self.adopt_slot.is_none() && self.start_connect_sync() {
+            return;
+        }
+        self.after_connect();
+    }
+
+    /// The rest of a full read: open the slot that was asked for or the
+    /// unit's current one.
+    fn after_connect(&mut self) {
         if let Some(n) = self.adopt_slot.take() {
             self.adopt_recalled(n, true);
         } else if self.file_target() {
@@ -4803,17 +4791,8 @@ impl App {
         }
         if std::mem::take(&mut self.library_on_sync) && self.draft.is_none() {
             let (_, rows) = self.library_rows();
-            // Something in the folder needs attention (unit-only slots alone
-            // are normal: factory or older presets).
-            if rows.iter().any(|r| {
-                matches!(
-                    r.status,
-                    SlotStatus::Pending
-                        | SlotStatus::FileOnly
-                        | SlotStatus::Unknown
-                        | SlotStatus::Duplicate
-                )
-            }) {
+            // Two files claiming one slot need a decision.
+            if rows.iter().any(|r| r.status == SlotStatus::Duplicate) {
                 self.ui(|u| u.set_library_open(true));
             }
         }
@@ -5605,15 +5584,54 @@ impl App {
         let status = row.as_ref().map(|r| r.status);
         if let Some(p) = file {
             match Draft::open(&p, &defaults::cache_dir()) {
-                Ok(d) => {
-                    // The unit holds the file's content: edit it live. Else
-                    // the file stays the target until Save stores it.
+                Ok(mut d) => {
+                    // Merge the file with the unit's copy against what this
+                    // device last synced: changes on either side are kept,
+                    // on both the unit wins.
+                    if let Some(m) = self.merge_with_unit(&d, n, status) {
+                        if !m.from_amp.is_empty() {
+                            d.replace_setup(m.setup.clone());
+                            if let Err(e) = d.save_to(&p) {
+                                self.toast(format!("Cannot write {}: {e}", p.display()), true);
+                            }
+                            let mut msg = format!(
+                                "Preset {n}: {} value(s) changed on the amp were taken into {}.",
+                                m.from_amp.len(),
+                                d.file_name()
+                            );
+                            if !m.conflicts.is_empty() {
+                                msg.push_str(&format!(
+                                    " Changed on both sides, the amp's value kept: {}.",
+                                    m.conflicts.join(", ")
+                                ));
+                            }
+                            self.toast(msg, !m.conflicts.is_empty());
+                        }
+                        if !m.local_only {
+                            // The unit plays exactly the file.
+                            if recalled
+                                && let Some(h) = self.handle.clone()
+                            {
+                                library::record_verified(
+                                    &h,
+                                    &d.setup,
+                                    d.model,
+                                    d.file_name(),
+                                    n,
+                                    &library::ledger_path(),
+                                );
+                            }
+                            self.set_slot_draft(d, false, None);
+                            return;
+                        }
+                        // Local changes the unit lacks: play them, then store.
+                        self.set_slot_draft(d, true, None);
+                        self.store_after_live = Some(n);
+                        self.go_live(!recalled, None);
+                        return;
+                    }
                     let file_target = status != Some(SlotStatus::InSync);
                     self.set_slot_draft(d, file_target, None);
-                    // Not known to match: write the file's differences live.
-                    // Right after a recall, none means the slot holds the
-                    // file (recorded); without a recall the live state may
-                    // hold unstored changes, so back it up first.
                     if recalled {
                         self.go_live(false, Some(n));
                     } else {
@@ -5720,6 +5738,153 @@ impl App {
         self.dirty = true;
     }
 
+    /// Merge the file `d` (slot `n`) with what the unit plays now.
+    fn merge_with_unit(&self, d: &Draft, n: u8, status: Option<SlotStatus>) -> Option<preset::Merged> {
+        let h = self.handle.as_ref()?;
+        let (_, defaults) = defaults::cached_offline(&defaults::cache_dir(), d.model)?;
+        let vals: std::collections::BTreeMap<Key, Value> =
+            self.unit_vals().iter().map(|(k, v)| (*k, v.clone())).collect();
+        let mut amp = dspctl_proto::setup::Setup::from_values(d.model, &vals, d.setup.name.clone());
+        amp.values
+            .retain(|p, _| !p.starts_with("unit.") && !preset::is_session_path(p));
+        // No base yet: an in-sync file is unchanged since its last sync.
+        let base = library::load_base(&library::ledger_path(), &h.announcement().mac, n)
+            .or_else(|| (status == Some(SlotStatus::InSync)).then(|| d.setup.clone()));
+        Some(preset::merge3(d.model, &defaults, base.as_ref(), &d.setup, &amp))
+    }
+
+    /// Presets changed on this device since their last sync (and new ones):
+    /// the connect-time sync stores them; the active slot goes last.
+    fn connect_sync_jobs(&self) -> Vec<library::SyncJob> {
+        let (_, rows) = self.library_rows();
+        let active = self
+            .unit_vals()
+            .get(&Self::gk(&model::PRESET_NUMBER))
+            .and_then(Value::as_int)
+            .map(|n| n as u8);
+        let mut jobs: Vec<library::SyncJob> = rows
+            .iter()
+            .filter(|r| {
+                r.files.len() == 1
+                    && matches!(
+                        r.status,
+                        SlotStatus::Pending | SlotStatus::FileOnly | SlotStatus::Unknown
+                    )
+            })
+            .filter_map(|r| {
+                let f = &self.library_files[r.files[0]];
+                Some(library::SyncJob {
+                    slot: r.slot,
+                    setup: f.setup.clone()?,
+                    model: f.model?,
+                    file_name: f.name.clone(),
+                    on_unit: r.unit_name.is_some(),
+                })
+            })
+            .collect();
+        jobs.sort_by_key(|j| (Some(j.slot) == active, j.slot));
+        jobs
+    }
+
+    /// First contact: store this device's changed presets (standby while it
+    /// runs), then open the active slot. Returns whether a sync started.
+    fn start_connect_sync(&mut self) -> bool {
+        let Some(h) = self.handle.clone() else { return false };
+        if self.effective_read_only() {
+            return false;
+        }
+        let active = self
+            .unit_vals()
+            .get(&Self::gk(&model::PRESET_NUMBER))
+            .and_then(Value::as_int)
+            .map(|n| n as u8);
+        let jobs = self.connect_sync_jobs();
+        // Only the active slot changed: no standby, the normal open merges
+        // and stores it silently.
+        if !jobs.iter().any(|j| Some(j.slot) != active) {
+            return false;
+        }
+        let return_to = active.filter(|a| !jobs.iter().any(|j| j.slot == *a));
+        let names: Vec<String> = jobs.iter().map(|j| j.slot.to_string()).collect();
+        self.toast(
+            format!(
+                "Syncing preset(s) {} to the amp. The amp is in standby meanwhile (about {} s).",
+                names.join(", "),
+                jobs.len() * 8
+            ),
+            false,
+        );
+        self.going_live = true;
+        self.connect_syncing = true;
+        self.ui(|u| u.set_library_busy(true));
+        let ro = self.read_only;
+        backend::spawn(
+            library::sync_slots(
+                h,
+                jobs,
+                return_to,
+                defaults::cache_dir(),
+                library::ledger_path(),
+                ro,
+            ),
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_connect_synced(r)
+                })
+            },
+        );
+        true
+    }
+
+    fn on_connect_synced(&mut self, r: Result<Vec<library::SyncDone>, String>) {
+        self.going_live = false;
+        self.connect_syncing = false;
+        self.align_due = true;
+        self.ui(|u| u.set_library_busy(false));
+        match r {
+            Ok(done) => {
+                let mut bad = Vec::new();
+                let mut merged = Vec::new();
+                for d in &done {
+                    if let Err(e) = &d.result {
+                        bad.push(e.clone());
+                        continue;
+                    }
+                    // Values taken from the amp go into the file.
+                    if let Some(f) = self.library_files.iter().find(|f| f.name == d.file_name)
+                        && let (Some(fs), Some(m)) = (f.setup.as_ref(), f.model)
+                        && library::content_hash(fs, m) != library::content_hash(&d.merged, m)
+                        && let Ok(mut dr) = Draft::open(&f.path, &defaults::cache_dir())
+                    {
+                        dr.replace_setup(d.merged.clone());
+                        let _ = dr.save_to(&f.path);
+                        merged.push(d.slot.to_string());
+                    }
+                    if !d.conflicts.is_empty() {
+                        bad.push(format!(
+                            "Preset {}: changed on both sides, the amp's value kept: {}",
+                            d.slot,
+                            d.conflicts.join(", ")
+                        ));
+                    }
+                }
+                let ok = done.iter().filter(|d| d.result.is_ok()).count();
+                let mut msg = format!("{ok} of {} preset(s) synced to the amp.", done.len());
+                if !merged.is_empty() {
+                    msg.push_str(&format!(" Amp changes merged into the files of preset(s) {}.", merged.join(", ")));
+                }
+                for b in &bad {
+                    msg.push_str(&format!("\n• {b}"));
+                }
+                self.toast(msg, !bad.is_empty());
+            }
+            Err(e) => self.toast(format!("Preset sync failed: {e}"), true),
+        }
+        self.refresh_library_files();
+        self.after_connect();
+    }
+
     /// While connected the unit plays what the editor shows: write the open
     /// preset's differences to the unit's live state (not stored), then edit
     /// the unit live (mirrored into the preset; the file changes on Save).
@@ -5782,6 +5947,9 @@ impl App {
                 if self.draft.is_some() && self.handle.is_some() {
                     self.set_file_target(false);
                 }
+                if let Some(n) = self.store_after_live.take() {
+                    self.push_draft(n);
+                }
                 if !v.ok() {
                     let mut msg = format!(
                         "The unit differs from the preset after sending it: {}.",
@@ -5797,10 +5965,13 @@ impl App {
                 }
                 self.refresh_library_files();
             }
-            Err(e) => self.toast(
-                format!("The preset is not on the unit: {e} Edits change only the preset."),
-                true,
-            ),
+            Err(e) => {
+                self.store_after_live = None;
+                self.toast(
+                    format!("The preset is not on the unit: {e} Edits change only the preset."),
+                    true,
+                )
+            }
         }
         self.dirty = true;
     }

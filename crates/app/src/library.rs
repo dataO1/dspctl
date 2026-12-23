@@ -43,6 +43,10 @@ pub struct SlotRecord {
     /// UTC time of the verification.
     #[serde(default)]
     pub at: String,
+    /// Stored without the check (no recall): confirmed on the slot's next
+    /// load. The base copy is not updated until then.
+    #[serde(default)]
+    pub unverified: bool,
 }
 
 /// Ledger of one unit.
@@ -76,6 +80,26 @@ pub fn ledger_path() -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or(d)
         .join("ledger.json")
+}
+
+/// The copy of `slot` as this device last synced it (the merge base), next
+/// to the ledger: `bases/<mac>/<slot>.toml`.
+fn base_path(ledger: &Path, mac: &str, slot: u8) -> PathBuf {
+    let dir = ledger.parent().map(Path::to_path_buf).unwrap_or_default();
+    dir.join("bases").join(mac.replace(':', "-")).join(format!("{slot}.toml"))
+}
+
+pub fn save_base(ledger: &Path, mac: &str, slot: u8, setup: &Setup, model: &Model) {
+    let p = base_path(ledger, mac, slot);
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(p, preset::without_session(setup).to_toml(model));
+}
+
+pub fn load_base(ledger: &Path, mac: &str, slot: u8) -> Option<Setup> {
+    let t = std::fs::read_to_string(base_path(ledger, mac, slot)).ok()?;
+    Setup::from_toml(&t).ok()
 }
 
 impl Ledger {
@@ -498,6 +522,7 @@ pub async fn push(
                 .text(&slot_name_key(slot))
                 .map(|s| s.trim().to_string())
                 .unwrap_or(name);
+            save_base(&ledger, &mac, slot, &setup, file_model);
             l.record(
                 &mac,
                 slot,
@@ -506,6 +531,7 @@ pub async fn push(
                     name: reported,
                     file: Some(file_name),
                     at: backup::utc_now(),
+                    unverified: false,
                 },
             );
         }
@@ -517,6 +543,177 @@ pub async fn push(
     l.save(&ledger)
         .map_err(|e| format!("Cannot write the sync ledger {}: {e}", ledger.display()))?;
     r
+}
+
+/// Silent Save: store the preset into its slot without the recall check
+/// (no audio change). The ledger records it as unverified; the base copy
+/// stays until the slot's next load confirms it.
+#[allow(clippy::too_many_arguments)]
+pub async fn push_silent(
+    h: UnitHandle,
+    setup: Setup,
+    file_model: &'static Model,
+    file_name: String,
+    slot: u8,
+    defaults_dir: PathBuf,
+    ledger: PathBuf,
+    read_only: bool,
+) -> Result<(), String> {
+    let name = preset_name(&setup, &file_name);
+    let mac = h.announcement().mac.clone();
+    let r = preset::store_live(
+        h.clone(),
+        setup.clone(),
+        file_model,
+        defaults_dir,
+        read_only,
+        slot,
+        name.clone(),
+    )
+    .await;
+    let mut l = Ledger::load(&ledger);
+    match &r {
+        Ok(()) => {
+            let reported = h
+                .state()
+                .text(&slot_name_key(slot))
+                .map(|s| s.trim().to_string())
+                .unwrap_or(name);
+            l.record(
+                &mac,
+                slot,
+                SlotRecord {
+                    hash: content_hash(&setup, file_model),
+                    name: reported,
+                    file: Some(file_name),
+                    at: backup::utc_now(),
+                    unverified: true,
+                },
+            );
+        }
+        Err(e) if e.contains("Nothing was sent") => {}
+        Err(_) => l.forget(&mac, slot),
+    }
+    l.save(&ledger)
+        .map_err(|e| format!("Cannot write the sync ledger {}: {e}", ledger.display()))?;
+    r
+}
+
+/// One preset the connect-time sync stores.
+#[derive(Debug, Clone)]
+pub struct SyncJob {
+    pub slot: u8,
+    pub setup: Setup,
+    pub model: &'static Model,
+    pub file_name: String,
+    /// The unit has a preset in the slot (load it and merge).
+    pub on_unit: bool,
+}
+
+/// Outcome of one job: the merged preset (write it to the file when it
+/// differs) and the values where both sides changed (the amp won).
+#[derive(Debug, Clone)]
+pub struct SyncDone {
+    pub slot: u8,
+    pub file_name: String,
+    pub merged: Setup,
+    pub conflicts: Vec<String>,
+    pub result: Result<(), String>,
+}
+
+/// Connect-time sync of presets changed on this device: the unit goes to
+/// standby (outputs off, like the vendor's preset backup), each slot is
+/// loaded, merged with the file against the last synced copy, stored and
+/// checked, then `return_to` is loaded and the unit wakes again (only if
+/// it was awake before).
+pub async fn sync_slots(
+    h: UnitHandle,
+    jobs: Vec<SyncJob>,
+    return_to: Option<u8>,
+    defaults_dir: PathBuf,
+    ledger: PathBuf,
+    read_only: bool,
+) -> Result<Vec<SyncDone>, String> {
+    if read_only || h.is_read_only() {
+        return Err("The unit is connected read-only.".into());
+    }
+    let mac = h.announcement().mac.clone();
+    sync::read_keys(&h, &[dspctl_client::session::HW_STATUS])
+        .await
+        .map_err(|e| format!("Reading the unit failed: {e}"))?;
+    let was_standby = h
+        .state()
+        .int(&dspctl_client::session::HW_STATUS)
+        .is_some_and(|v| v as u32 & dspctl_proto::model::status::STANDBY != 0);
+    if !was_standby {
+        h.command(dspctl_proto::key::command::GOTO_STANDBY)
+            .await
+            .map_err(|e| format!("Standby failed: {e}. Nothing was synced."))?;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let mut done = Vec::new();
+    for j in jobs {
+        let mut merged = j.setup.clone();
+        let mut conflicts = Vec::new();
+        if j.on_unit {
+            let loaded = async {
+                h.recall_preset(j.slot).await.map_err(|e| e.to_string())?;
+                sync::full_read(&h, false).await.map_err(|e| e.to_string())
+            }
+            .await;
+            if let Err(e) = loaded {
+                done.push(SyncDone {
+                    slot: j.slot,
+                    file_name: j.file_name,
+                    merged,
+                    conflicts,
+                    result: Err(format!("Loading preset {} failed: {e}", j.slot)),
+                });
+                continue;
+            }
+            let amp = preset::from_unit(&h, j.setup.name.clone(), Some(j.slot));
+            if let Ok(Some(d)) = defaults::cached(&h, &defaults_dir).await {
+                let base = load_base(&ledger, &mac, j.slot);
+                let m = preset::merge3(j.model, &d, base.as_ref(), &j.setup, &amp);
+                merged = m.setup;
+                conflicts = m.conflicts;
+            }
+        }
+        let r = push(
+            h.clone(),
+            merged.clone(),
+            j.model,
+            j.file_name.clone(),
+            j.slot,
+            defaults_dir.clone(),
+            ledger.clone(),
+            false,
+        )
+        .await
+        .and_then(|rep| {
+            if rep.ok() {
+                Ok(())
+            } else {
+                Err(format!("Preset {} stored but not verified: {}", j.slot, rep.verify.summary()))
+            }
+        });
+        done.push(SyncDone {
+            slot: j.slot,
+            file_name: j.file_name,
+            merged,
+            conflicts,
+            result: r,
+        });
+    }
+    if let Some(n) = return_to {
+        let _ = h.recall_preset(n).await;
+    }
+    // The caller opens the active slot from this state.
+    let _ = sync::full_read(&h, false).await;
+    if !was_standby {
+        let _ = h.command(dspctl_proto::key::command::EXIT_STANDBY).await;
+    }
+    Ok(done)
 }
 
 /// Preset name stored into a slot: `[meta] name`, else the file stem.
@@ -641,6 +838,7 @@ pub fn record_verified(
         .text(&slot_name_key(slot))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    save_base(ledger, &h.announcement().mac, slot, setup, file_model);
     let mut l = Ledger::load(ledger);
     l.record(
         &h.announcement().mac,
@@ -650,6 +848,7 @@ pub fn record_verified(
             name,
             file: Some(file_name),
             at: backup::utc_now(),
+            unverified: false,
         },
     );
     let _ = l.save(ledger);
@@ -690,6 +889,9 @@ pub async fn verify_slot(
         .unwrap_or_default();
     let mac = h.announcement().mac.clone();
     let mut l = Ledger::load(&ledger);
+    if matches!(&v, Ok(v) if v.ok()) {
+        save_base(&ledger, &mac, slot, &setup, file_model);
+    }
     match &v {
         Ok(v) if v.ok() => l.record(
             &mac,
@@ -699,6 +901,7 @@ pub async fn verify_slot(
                 name,
                 file: Some(file_name),
                 at: backup::utc_now(),
+                unverified: false,
             },
         ),
         _ => l.forget(&mac, slot),
@@ -734,6 +937,7 @@ pub async fn pull_slot(
         .map_err(|e| format!("Cannot write {}: {e}", path.display()));
     if written.is_ok() {
         let mac = h.announcement().mac.clone();
+        save_base(&ledger, &mac, slot, &s, h.model());
         let mut l = Ledger::load(&ledger);
         l.record(
             &mac,
@@ -743,6 +947,7 @@ pub async fn pull_slot(
                 name,
                 file: path.file_name().map(|f| f.to_string_lossy().to_string()),
                 at: backup::utc_now(),
+                unverified: false,
             },
         );
         let _ = l.save(&ledger);
@@ -811,6 +1016,7 @@ mod tests {
             name: name.into(),
             file: Some(f.name.clone()),
             at: String::new(),
+            unverified: false,
         }
     }
 
@@ -996,6 +1202,7 @@ mod tests {
                 name: "N".into(),
                 file: None,
                 at: String::new(),
+                unverified: false,
             },
         );
         l.save(&p).unwrap();

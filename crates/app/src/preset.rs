@@ -421,6 +421,28 @@ impl Draft {
         Ok(changed)
     }
 
+    /// Replace the content (a merge result); the file changes on save.
+    pub fn replace_setup(&mut self, s: Setup) {
+        self.setup = without_session(&s);
+        self.rebuild();
+        self.dirty = true;
+    }
+
+    /// Set one value without link mirroring (merges set both partners
+    /// themselves).
+    fn set_raw(&mut self, key: Key, value: Value) {
+        if self.values.get(&key) == Some(&value) {
+            return;
+        }
+        if let Some((path, p)) = self.paths.get(&key)
+            && let Some(ev) = setup::to_eng(p, &value)
+        {
+            self.setup.values.insert(path.clone(), ev);
+            self.values.insert(key, value);
+            self.dirty = true;
+        }
+    }
+
     fn validate(&self, p: &Param, v: Value) -> Result<Value, String> {
         match (p.def.kind, v) {
             (Kind::ReadOnly | Kind::Command, _) => Err("read-only".into()),
@@ -736,6 +758,126 @@ async fn planned(h: &UnitHandle, setup: &Setup, defaults_dir: &Path) -> Result<P
     Ok(plan)
 }
 
+/// Three-way merge of one preset: `base` is what this device last synced
+/// (`None`: unknown, the amp's copy counts as the base, so local wins),
+/// `local` the file, `amp` the unit's copy. A value changed on one side
+/// only is taken from that side; changed on both to different values, the
+/// amp wins (listed in the result). Session values are left out.
+pub fn merge3(
+    model: &'static Model,
+    defaults: &Setup,
+    base: Option<&Setup>,
+    local: &Setup,
+    amp: &Setup,
+) -> Merged {
+    let view = |s: &Setup| Draft::new(None, s.clone(), model, defaults.clone(), None);
+    let mut out = view(local);
+    let a = view(amp);
+    let b = base.map(view);
+    let mut conflicts = Vec::new();
+    let mut from_amp = Vec::new();
+    let mut local_only = false;
+    let keys: Vec<(Key, String)> = out.paths.iter().map(|(k, (p, _))| (*k, p.clone())).collect();
+    for (k, path) in keys {
+        // The unit derives comp.* from the limiter: never a change of its own.
+        if sync::is_derived(&path) {
+            continue;
+        }
+        let lv = out.values.get(&k).cloned();
+        let av = a.values.get(&k).cloned();
+        let bv = match &b {
+            Some(b) => b.values.get(&k).cloned(),
+            None => av.clone(),
+        };
+        if lv == av {
+            continue;
+        }
+        let local_changed = lv != bv;
+        let amp_changed = av != bv;
+        if amp_changed {
+            if local_changed {
+                conflicts.push(path.clone());
+            }
+            from_amp.push(path.clone());
+            if let Some(v) = av {
+                out.set_raw(k, v);
+            }
+        } else {
+            local_only = true;
+        }
+    }
+    conflicts.sort();
+    from_amp.sort();
+    let mut setup = out.setup;
+    setup.name = local.name.clone();
+    setup.slot = local.slot;
+    setup.model = local.model.clone();
+    setup.partial = local.partial;
+    Merged {
+        setup,
+        conflicts,
+        from_amp,
+        local_only,
+    }
+}
+
+/// Result of [`merge3`].
+#[derive(Debug, Clone)]
+pub struct Merged {
+    pub setup: Setup,
+    /// Changed on both sides; the amp's value was taken.
+    pub conflicts: Vec<String>,
+    /// Values taken from the amp (the file must change when not empty).
+    pub from_amp: Vec<String>,
+    /// The merged preset has values the amp does not (it must be stored).
+    pub local_only: bool,
+}
+
+/// The unit's current state as a preset (no unit settings, no session).
+pub fn from_unit(h: &UnitHandle, name: Option<String>, slot: Option<u8>) -> Setup {
+    let st = h.state();
+    let mut s = Setup::from_values(h.model(), &st.values, name);
+    s.values.retain(|p, _| !p.starts_with("unit.") && !is_session_path(p));
+    s.slot = slot;
+    s
+}
+
+/// Silent store: write the preset to the live state (it already plays
+/// when opened, so normally nothing changes), store it into `slot` and wait
+/// for the flash write. No recall: the check happens on the slot's next
+/// load. The unit's selected preset becomes `slot`.
+pub async fn store_live(
+    h: UnitHandle,
+    setup: Setup,
+    file_model: &'static Model,
+    defaults_dir: PathBuf,
+    read_only: bool,
+    slot: u8,
+    name: String,
+) -> Result<(), String> {
+    guard(&h, &setup, file_model, read_only)?;
+    sync::read_keys(&h, &[STARTUP_PRESET, dspctl_client::session::CURRENT_USER])
+        .await
+        .map_err(|e| format!("Reading the unit failed: {e}. Nothing was sent."))?;
+    let st = h.state();
+    if let Some(why) = slot_refusal(h.model(), |k| st.get(k).cloned(), slot) {
+        return Err(format!("{why} Nothing was sent."));
+    }
+    let name = clean_name(&name);
+    if name.is_empty() {
+        return Err("A preset needs a name. Nothing was sent.".into());
+    }
+    let plan = planned(&h, &setup, &defaults_dir).await?;
+    sync::apply(&h, &plan.writes)
+        .await
+        .map_err(|e| format!("Writing preset {slot} failed: {e}"))?;
+    h.store_preset(slot, Some(&name))
+        .await
+        .map_err(|e| format!("Storing preset {slot} failed: {e}"))?;
+    tokio::time::sleep(sync::STORE_SETTLE).await;
+    Ok(())
+}
+
 /// Whether the unit's current state holds everything a slot keeps of
 /// `setup` (right after a recall: the slot holds the file).
 pub async fn slot_matches(
@@ -877,6 +1019,24 @@ mod tests {
         }
         d.values.retain(|p, _| !p.starts_with("unit."));
         d
+    }
+
+    #[test]
+    fn merge3_takes_each_side_and_lets_the_amp_win_conflicts() {
+        let base = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -3.0\n");
+        let local = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -1.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -5.0\n");
+        let amp = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -2.0\n[out3]\nlink = false\ngain = -6.0\n");
+        let m = merge3(&SBD44_D4, &learned(), Some(&base.setup), &local.setup, &amp.setup);
+        let v = draft(&m.setup.to_toml(&SBD44_D4));
+        let g = |ch: u8| v.values()[&Key::new(StructId::GAIN, MemberId::GAIN, OUTPUT_BASE + ch, 0)].clone();
+        assert_eq!(g(0), Value::Int(-100), "local only");
+        assert_eq!(g(1), Value::Int(-200), "amp only");
+        assert_eq!(g(2), Value::Int(-600), "both: amp wins");
+        assert_eq!(m.conflicts, ["out3.gain"]);
+        assert!(m.local_only);
+        // No base: the amp's copy is the base, local wins everywhere.
+        let m = merge3(&SBD44_D4, &learned(), None, &local.setup, &amp.setup);
+        assert!(m.from_amp.is_empty() && m.local_only);
     }
 
     #[test]
