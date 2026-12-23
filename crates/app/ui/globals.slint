@@ -190,6 +190,7 @@ export global Api {
     callback open-preset();
     callback new-preset();
     callback save-preset();
+    callback make-startup();
     callback save-preset-as();
     callback close-preset();
     callback sync-dialog();
@@ -236,6 +237,9 @@ export global Ui {
     in-out property <bool> preset-drawer: false;
     // Preset section: slot selector, its status line, Save allowed.
     in-out property <PV> slot-pv;
+    in-out property <PV> copy-slot-pv;
+    in-out property <string> startup-label: "Make startup preset";
+    in-out property <bool> can-startup;
     in-out property <string> slot-status: "";
     in-out property <bool> can-save: false;
     in-out property <string> preset-dir: "";

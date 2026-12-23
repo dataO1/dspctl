@@ -48,6 +48,21 @@ export component PresetSection inherits VerticalLayout {
             Api.save-preset();
         }
     }
+    Btn {
+        text: Ui.startup-label;
+        enabled: Ui.can-startup && !Ui.library-busy;
+        min-height: root.bh;
+        font-size: root.fs;
+        clicked => {
+            Api.make-startup();
+        }
+    }
+    Combo {
+        pv: Ui.copy-slot-pv;
+        min-w: root.roomy ? 200px : root.w;
+        max-w: root.roomy ? 400px : root.w;
+        font-size: root.fs;
+    }
 }
 
 // Phones: the preset section in a drawer over the page.

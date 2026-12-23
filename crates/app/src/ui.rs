@@ -50,6 +50,7 @@ const ID_SAVE_AS: i32 = -45;
 const ID_NEW_MODEL: i32 = -46;
 const ID_SLOT: i32 = -47;
 const ID_NAME_NEW: i32 = -48;
+const ID_COPY_SLOT: i32 = -49;
 const ID_SOLO_BASE: i32 = -3000;
 const ID_AMP_GAIN: i32 = -50;
 const ID_LOAD_BASE: i32 = -60;
@@ -466,6 +467,7 @@ impl App {
             })
         });
         api.on_save_preset_as(|| with_app(|a| a.save_preset_as()));
+        api.on_make_startup(|| with_app(|a| a.make_startup()));
         api.on_close_preset(|| with_app(|a| a.close_preset()));
         api.on_send_to_unit(|| with_app(|a| a.send_to_unit()));
         api.on_open_library(|| with_app(|a| a.open_library()));
@@ -2254,6 +2256,11 @@ impl App {
         }
         if id == ID_COPY {
             self.copy_channel_ask(idx);
+            return;
+        }
+        if id == ID_COPY_SLOT {
+            let max = i32::from(self.slot_sel_names.len().max(1) as u8);
+            self.copy_to_slot((idx + 1).clamp(1, max) as u8);
             return;
         }
         if id == ID_SLOT {
@@ -5356,11 +5363,100 @@ impl App {
             && !rows
                 .iter()
                 .any(|r| Some(r.slot) == cur && r.status == SlotStatus::Factory);
+        let copy_pv = PV {
+            id: ID_COPY_SLOT,
+            label: ss("Copy to slot"),
+            kind: 2,
+            widget: 2,
+            value: -1.0,
+            text: ss("Copy to slot…"),
+            options: self.slot_sel_opts.clone(),
+            enabled: self.draft.is_some(),
+            known: true,
+            ..Default::default()
+        };
+        let startup = self
+            .startup_raw()
+            .and_then(dspctl_client::sync::startup_slot);
+        let on_unit = cur.is_some_and(|n| !Self::slot_empty(&self.preset_slot_name(n)));
+        let (startup_label, can_startup) = match cur {
+            Some(n) if startup == Some(n) => ("Startup preset ✓", false),
+            _ => (
+                "Make startup preset",
+                self.live() && !self.effective_read_only() && on_unit,
+            ),
+        };
         self.ui(|u| {
             u.set_slot_pv(pv);
             u.set_slot_status(ss(&status));
             u.set_can_save(can_save);
+            u.set_copy_slot_pv(copy_pv);
+            u.set_startup_label(ss(startup_label));
+            u.set_can_startup(can_startup);
         });
+    }
+
+    /// The amp loads the current slot at power-up.
+    fn make_startup(&mut self) {
+        let (Some(n), Some(cur)) = (self.current_slot(), self.startup_raw()) else {
+            return;
+        };
+        let raw = (cur & !0xff) | i64::from(n);
+        if raw != cur && self.write(Self::gk(&model::STARTUP_PRESET), Value::Int(raw), false) {
+            self.toast(format!("Preset {n} is now the startup preset."), false);
+        }
+        self.refresh_slot_selector();
+    }
+
+    /// Copy the open preset (with its unsaved edits) into slot `n`: a used
+    /// slot (on the unit or claimed by a file) asks first.
+    fn copy_to_slot(&mut self, n: u8) {
+        if self.current_slot() == Some(n) {
+            self.toast(format!("This preset already is slot {n}."), true);
+            return;
+        }
+        let (_, rows) = self.library_rows();
+        let row = rows.into_iter().find(|r| r.slot == n);
+        if row.as_ref().is_some_and(|r| r.status == SlotStatus::Factory) {
+            self.toast(format!("Preset {n} is a read-only factory slot."), true);
+            return;
+        }
+        let used = row.as_ref().and_then(|r| {
+            r.unit_name.clone().or_else(|| {
+                r.files.first().map(|i| self.library_files[*i].name.clone())
+            })
+        });
+        match used {
+            Some(name) => self.confirm(
+                &format!("Overwrite preset {n} \"{name}\"?"),
+                &format!("Slot {n} is used. Copying replaces it with this preset (file and unit slot)."),
+                "Overwrite",
+                true,
+                move |a| a.do_copy(n),
+            ),
+            None => self.do_copy(n),
+        }
+    }
+
+    fn do_copy(&mut self, n: u8) {
+        let Some(src) = self.draft.as_ref() else { return };
+        let name = preset::clean_name(&format!("{} copy", src.preset_name()));
+        let mut c = src.clone();
+        // A file that already claims the slot is replaced, so the slot
+        // never has two files.
+        let existing = self
+            .library_file_for(n)
+            .and_then(|(_, f)| f.map(|f| f.path));
+        let path = existing
+            .unwrap_or_else(|| library::new_file_path(&self.cfg.preset_dir(), n, &name));
+        c.path = None;
+        c.set_slot_name(Some(n), Some(name));
+        self.stop_solo(true);
+        self.draft = Some(c);
+        // Asked already: store without the overwrite question.
+        self.pulled_slot = Some(n);
+        self.save_preset_to(path);
+        self.refresh_library_files();
     }
 
     /// Run `then` now, or after the unsaved-changes dialog: Save (then
