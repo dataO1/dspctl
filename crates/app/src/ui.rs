@@ -28,10 +28,12 @@ use crate::backup;
 use crate::config::{self, AppConfig, UnitConfig};
 use crate::curves::{self, Band, Xover};
 use crate::params::{self, Registry};
+use crate::preset::{self, Draft, SyncCheck};
 use crate::{
-    Api, AppWindow, BandRow, Flag, GridLine, KV, MeterV, MixRow, PV, PVGroup, PresetRow, Strip, Ui,
-    UnitRow,
+    Api, AppWindow, BandRow, Flag, GridLine, KV, MeterV, MixRow, PV, PVGroup, PresetFileRow,
+    PresetRow, Strip, Ui, UnitRow,
 };
+use dspctl_client::defaults;
 
 // Pseudo ids for UI items that are not plain keys.
 const ID_STARTUP: i32 = -10;
@@ -41,6 +43,10 @@ const ID_COPY: i32 = -30;
 const ID_PRESET_SEL: i32 = -40;
 const ID_STORE_SLOT: i32 = -41;
 const ID_LOAD_FILE: i32 = -42;
+const ID_SYNC_SLOT: i32 = -43;
+const ID_OPEN_PRESET: i32 = -44;
+const ID_SAVE_AS: i32 = -45;
+const ID_NEW_MODEL: i32 = -46;
 const ID_AMP_GAIN: i32 = -50;
 const ID_LOAD_BASE: i32 = -60;
 /// Range of the amplifier voltage gain setting (dB).
@@ -174,6 +180,7 @@ struct Models {
     rights: Rc<VecModel<Flag>>,
     panel_toggles: Rc<VecModel<PV>>,
     load_pvs: Rc<VecModel<PV>>,
+    preset_files: Rc<VecModel<PresetFileRow>>,
 }
 
 /// Minimum time between two writes of the same parameter (drags).
@@ -223,6 +230,19 @@ pub struct App {
     slot_opts: ModelRc<SharedString>,
     /// Last non-off gain per mixer crosspoint, restored when switched on.
     last_mix: HashMap<Key, i64>,
+    /// Open preset file (offline editing), if any.
+    draft: Option<Draft>,
+    /// Edits go to the draft (true) or to the live unit (false). While true,
+    /// `values` mirrors the draft and the unit's values live in
+    /// `unit_values`.
+    edit_file: bool,
+    unit_values: HashMap<Key, Value>,
+    preset_paths: Vec<PathBuf>,
+    /// Result of comparing the draft with the connected unit.
+    sync_check: Option<SyncCheck>,
+    sync_slot: u8,
+    new_models: Vec<&'static Model>,
+    quit_ok: bool,
 }
 
 impl App {
@@ -255,6 +275,7 @@ impl App {
             rights: vm(),
             panel_toggles: vm(),
             load_pvs: vm(),
+            preset_files: vm(),
         };
         let ui = w.global::<Ui>();
         if let Some(a) = AppConfig::load().last_address {
@@ -285,6 +306,7 @@ impl App {
         ui.set_rights(m.rights.clone().into());
         ui.set_panel_toggles(m.panel_toggles.clone().into());
         ui.set_load_pvs(m.load_pvs.clone().into());
+        ui.set_preset_files(m.preset_files.clone().into());
 
         let backup_dir = backup::default_dir();
         ui.set_backup_dir(ss(backup_dir.display().to_string()));
@@ -330,6 +352,14 @@ impl App {
             slot_names: Vec::new(),
             slot_opts: empty_options(),
             last_mix: HashMap::new(),
+            draft: None,
+            edit_file: false,
+            unit_values: HashMap::new(),
+            preset_paths: Vec::new(),
+            sync_check: None,
+            sync_slot: 1,
+            new_models: Vec::new(),
+            quit_ok: false,
         };
         let app = Rc::new(RefCell::new(app));
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -395,6 +425,23 @@ impl App {
         api.on_load_file(|| with_app(|a| a.load_file()));
         api.on_mixer_preset(|i| with_app(|a| a.mixer_preset_ask(i)));
         api.on_confirm_cancel(|| with_app(|a| a.pending = None));
+        api.on_open_preset(|| with_app(|a| a.open_preset()));
+        api.on_open_preset_row(|i| with_app(|a| a.open_preset_row(i)));
+        api.on_new_preset(|| with_app(|a| a.new_preset()));
+        api.on_save_preset(|| with_app(|a| a.save_preset()));
+        api.on_save_preset_as(|| with_app(|a| a.save_preset_as()));
+        api.on_close_preset(|| with_app(|a| a.close_preset()));
+        api.on_refresh_presets(|| with_app(|a| a.refresh_preset_files()));
+        api.on_sync_dialog(|| with_app(|a| a.start_prepare()));
+        api.on_sync_send(|| with_app(|a| a.sync_send()));
+        api.on_sync_store(|n| with_app(|a| a.sync_store(n.to_string())));
+        api.on_sync_pull(|| with_app(|a| a.sync_pull()));
+        api.on_sync_discard(|| with_app(|a| a.sync_discard()));
+        api.on_sync_close(|| with_app(|a| a.close_sync_dialog()));
+        api.on_sync_set_startup(|| with_app(|a| a.sync_set_startup()));
+        api.on_set_preset_dir(|d| with_app(|a| a.set_preset_dir(d.to_string())));
+        api.on_choose_preset_dir(|| with_app(|a| a.choose_preset_dir()));
+        api.on_default_preset_dir(|| with_app(|a| a.default_preset_dir()));
     }
 
     fn ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
@@ -443,6 +490,7 @@ impl App {
         }
         sync(&self.m.grid_y, gy);
         self.refresh_backups();
+        self.refresh_preset_files();
         self.refresh();
     }
 
@@ -465,10 +513,75 @@ impl App {
     }
 
     fn can_edit(&self, key: &Key, def: &ParamDef) -> bool {
-        self.live()
-            && !self.effective_read_only()
-            && !matches!(def.kind, Kind::ReadOnly | Kind::Command)
-            && key.struct_id != StructId::COMMAND
+        if matches!(def.kind, Kind::ReadOnly | Kind::Command) || key.struct_id == StructId::COMMAND
+        {
+            return false;
+        }
+        if self.file_target() {
+            return self.values.contains_key(key)
+                && self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.path_of(key).is_some());
+        }
+        self.live() && !self.effective_read_only()
+    }
+
+    /// Edits go to the open preset file, not to a unit.
+    fn file_target(&self) -> bool {
+        self.edit_file && self.draft.is_some()
+    }
+
+    /// The editor pages accept edits (file target, or a writable unit).
+    fn editable(&self) -> bool {
+        self.file_target() || (self.live() && !self.effective_read_only())
+    }
+
+    /// The connected unit's values, whatever the editor target is.
+    fn unit_vals(&self) -> &HashMap<Key, Value> {
+        if self.file_target() {
+            &self.unit_values
+        } else {
+            &self.values
+        }
+    }
+
+    /// Model the editor pages are built for.
+    fn set_model(&mut self, model: &'static Model) {
+        if std::ptr::eq(self.reg.model, model) {
+            return;
+        }
+        self.reg = Registry::new(model);
+        self.m.mixer_rows = (0..model.outputs).map(|_| vm()).collect();
+        self.m.blc_inner = (0..model.blc_bands).map(|_| vm()).collect();
+        self.sel_ch = 0;
+        self.sel_band = 0;
+    }
+
+    /// Switch the editor target between the open file and the live unit.
+    fn set_file_target(&mut self, on: bool) {
+        if on {
+            let Some(d) = &self.draft else { return };
+            let (vals, model) = (d.values().clone(), d.model);
+            if !self.edit_file {
+                self.unit_values = std::mem::take(&mut self.values);
+            }
+            self.values = vals;
+            self.edit_file = true;
+            self.set_model(model);
+        } else {
+            if self.edit_file {
+                self.values = std::mem::take(&mut self.unit_values);
+            }
+            self.edit_file = false;
+            if let Some(h) = &self.handle {
+                let m = h.model();
+                self.set_model(m);
+            }
+        }
+        self.held.clear();
+        self.drag = None;
+        self.dirty = true;
     }
 
     fn int(&self, k: &Key) -> Option<i64> {
@@ -698,8 +811,13 @@ impl App {
             )
         };
         if !ib.values.is_empty() {
+            let file = self.file_target();
             for (k, v) in ib.values {
-                self.values.insert(k, v);
+                if file {
+                    self.unit_values.insert(k, v);
+                } else {
+                    self.values.insert(k, v);
+                }
             }
             self.dirty = true;
         }
@@ -766,12 +884,15 @@ impl App {
 
     fn refresh(&mut self) {
         self.refresh_status();
-        if self.handle.is_some() {
+        if self.handle.is_some() || self.file_target() {
             self.refresh_overview();
             self.refresh_channel();
-            self.refresh_presets();
             self.refresh_device();
         }
+        if self.handle.is_some() {
+            self.refresh_presets();
+        }
+        self.refresh_file();
     }
 
     fn refresh_settings(&mut self) {
@@ -853,6 +974,12 @@ impl App {
             }
             None => "dspctl".into(),
         };
+        let title = match (&self.draft, self.file_target()) {
+            (Some(d), true) => d.title(),
+            (Some(d), false) => format!("{title} · {}", d.title()),
+            (None, _) => title,
+        };
+        let editing = self.handle.is_some() || self.file_target();
         let ro = self.effective_read_only();
         let rate = self.meter_rate;
         let connected = self.handle.is_some();
@@ -868,6 +995,7 @@ impl App {
             u.set_read_only(ro);
             u.set_meter_rate(rate);
             u.set_connected(connected);
+            u.set_editing(editing);
             u.set_sync_text(ss(sync));
         });
     }
@@ -1390,7 +1518,7 @@ impl App {
                     .map(|&c| ss(format!("{} ({})", ch_label(c), self.channel_name(c))))
                     .collect::<Vec<_>>(),
             )),
-            enabled: self.live() && !self.effective_read_only(),
+            enabled: self.editable(),
             known: true,
             ..Default::default()
         };
@@ -1423,15 +1551,17 @@ impl App {
     }
 
     fn preset_slot_name(&self, n: u8) -> String {
-        self.text(&Key::new(
-            StructId::PRESET_GLOBAL,
-            MemberId::SHORT_NAME,
-            n,
-            0,
-        ))
-        .unwrap_or("")
-        .trim()
-        .to_string()
+        self.unit_vals()
+            .get(&Key::new(
+                StructId::PRESET_GLOBAL,
+                MemberId::SHORT_NAME,
+                n,
+                0,
+            ))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
     }
 
     fn slot_empty(name: &str) -> bool {
@@ -1441,7 +1571,9 @@ impl App {
     }
 
     fn startup_raw(&self) -> Option<i64> {
-        self.int(&Self::gk(&model::STARTUP_PRESET))
+        self.unit_vals()
+            .get(&Self::gk(&model::STARTUP_PRESET))
+            .and_then(Value::as_int)
     }
 
     fn readonly_presets(&self) -> u8 {
@@ -1452,7 +1584,11 @@ impl App {
 
     fn refresh_presets(&mut self) {
         let model = self.model();
-        let cur = self.int(&Self::gk(&model::PRESET_NUMBER)).unwrap_or(-1);
+        let cur = self
+            .unit_vals()
+            .get(&Self::gk(&model::PRESET_NUMBER))
+            .and_then(Value::as_int)
+            .unwrap_or(-1);
         let startup = self.startup_raw().map(|v| v & 0xff);
         let ro = self.readonly_presets();
         let rows: Vec<PresetRow> = (1..=model.presets)
@@ -1582,6 +1718,10 @@ impl App {
     }
 
     fn refresh_device(&mut self) {
+        if self.file_target() {
+            self.refresh_device_offline();
+            return;
+        }
         let Some(h) = self.handle.clone() else { return };
         let a = h.announcement();
         let gi = |d: &ParamDef| self.int(&Self::gk(d));
@@ -1820,6 +1960,9 @@ impl App {
 
     /// Queue a validated write. `linked` mirrors it to a linked partner.
     fn send_write(&mut self, key: Key, value: Value, linked: bool) -> bool {
+        if self.file_target() {
+            return self.draft_edit(key, value);
+        }
         let Some(h) = self.handle.clone() else {
             return false;
         };
@@ -1834,6 +1977,7 @@ impl App {
         };
         match r {
             Ok(()) => {
+                self.mirror_to_draft(key, &value);
                 self.values.insert(key, value.clone());
                 if linked
                     && key.struct_id != StructId::MUTE
@@ -2063,6 +2207,25 @@ impl App {
             self.refresh_presets();
             return;
         }
+        if id == ID_SYNC_SLOT {
+            self.sync_slot = (idx + 1).clamp(1, i32::from(self.model().presets)) as u8;
+            let name = self.preset_slot_name(self.sync_slot);
+            if !Self::slot_empty(&name) {
+                self.ui(|u| u.set_sync_name(ss(&name)));
+            }
+            self.dirty = true;
+            return;
+        }
+        if id == ID_OPEN_PRESET {
+            self.open_preset_row(idx);
+            return;
+        }
+        if id == ID_NEW_MODEL {
+            if let Some(m) = self.new_models.get(idx.max(0) as usize).copied() {
+                self.discard_guard("Start a new preset?", move |a| a.new_preset_for(m));
+            }
+            return;
+        }
         if id == ID_LOAD_FILE {
             if let Some(p) = self.backup_files.get(idx.max(0) as usize).cloned() {
                 self.load_setup_path(p);
@@ -2130,6 +2293,20 @@ impl App {
         }
         if id <= ID_STORE_BASE {
             self.store_named((ID_STORE_BASE - id) as u8, s);
+            return;
+        }
+        if id == ID_SAVE_AS {
+            let name: String = s
+                .trim()
+                .chars()
+                .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+                .collect();
+            if name.is_empty() {
+                self.toast("Enter a file name.", true);
+                return;
+            }
+            let p = self.cfg.preset_dir().join(name);
+            self.save_preset_to(p);
             return;
         }
         let Some(key) = params::decode(id) else {
@@ -2201,9 +2378,9 @@ impl App {
     /// Copy per-channel DSP settings. Link copies follow the mirror rules.
     fn copy_params(&mut self, src: u8, dst: u8, for_link: bool) -> (usize, usize) {
         let model = self.model();
-        let Some(h) = self.handle.clone() else {
+        if !self.editable() {
             return (0, 0);
-        };
+        }
         let (mut n, mut skipped) = (0, 0);
         for p in model.channel_params(src) {
             let s = p.key.struct_id;
@@ -2241,12 +2418,10 @@ impl App {
             if self.values.get(&dk) == Some(&v) {
                 continue;
             }
-            match h.set(dk, v.clone()) {
-                Ok(()) => {
-                    self.values.insert(dk, v);
-                    n += 1;
-                }
-                Err(_) => skipped += 1,
+            if self.raw_set(dk, v) {
+                n += 1;
+            } else {
+                skipped += 1;
             }
         }
         self.dirty = true;
@@ -2258,7 +2433,7 @@ impl App {
         let Some(&dst) = self.copy_targets.get(i.max(0) as usize) else {
             return;
         };
-        if !self.live() || self.effective_read_only() {
+        if !self.editable() {
             return;
         }
         let (ns, nd) = (ch_label(src), ch_label(dst));
@@ -2277,7 +2452,7 @@ impl App {
 
     /// One-click routing presets (0 mono sum, 1 stereo, 2 one-to-one, 3 clear).
     fn mixer_preset_ask(&mut self, which: i32) {
-        if !self.live() || self.effective_read_only() {
+        if !self.editable() {
             return;
         }
         let model = self.model();
@@ -2310,7 +2485,14 @@ impl App {
         }
         self.confirm(
             title,
-            &format!("{text} Applies to the unit immediately."),
+            &format!(
+                "{text} {}",
+                if self.file_target() {
+                    "Changes only the open preset file."
+                } else {
+                    "Applies to the unit immediately."
+                }
+            ),
             "Apply",
             true,
             move |app| {
@@ -2351,6 +2533,7 @@ impl App {
     fn page_changed(&mut self, p: i32) {
         if p == 3 {
             self.refresh_backups();
+            self.refresh_preset_files();
             self.reread_preset_names();
         }
         if p == 1 {
@@ -2642,7 +2825,11 @@ impl App {
                     .and_then(|t| t.1.as_ref())
                     .is_some_and(|a| a.mac == h.announcement().mac);
                 if !same_unit {
-                    self.values.clear();
+                    if self.file_target() {
+                        self.unit_values.clear();
+                    } else {
+                        self.values.clear();
+                    }
                     self.meters = Meters::default();
                 }
                 self.sess += 1;
@@ -2664,7 +2851,9 @@ impl App {
                 }
                 self.ui(|u| u.set_last_address(ss(addr.trim_end_matches(":50675"))));
                 let model = h.model();
-                self.reg = Registry::new(model);
+                if !self.file_target() {
+                    self.set_model(model);
+                }
                 backend::spawn_pump(&h, self.inbox.clone(), self.sess, move |k| {
                     match model.param(k) {
                         Some(p) => format!("{} {}", ch_label(k.channel), p.def.label),
@@ -2673,7 +2862,12 @@ impl App {
                 });
                 self.conn = h.connection_state();
                 self.syncing = true;
-                h.read_all(true);
+                // With a preset file open nothing is read into the editor:
+                // the sync check reads the unit (and backs it up) itself.
+                let file = self.file_target();
+                if !file {
+                    h.read_all(true);
+                }
                 h.want_meters(self.meter_rate > 0);
                 if h.is_read_only() && !self.read_only {
                     self.toast("The unit did not report its model firmware: connected read-only for safety.", true);
@@ -2691,6 +2885,9 @@ impl App {
                 if page == 0 {
                     self.ui(|u| u.set_page(1));
                 }
+                if file {
+                    self.start_prepare();
+                }
                 self.ui(|u| u.set_connect_error(ss("")));
                 self.dirty = true;
             }
@@ -2703,6 +2900,11 @@ impl App {
     }
 
     fn disconnect(&mut self, user: bool) {
+        // A file associated with the unit stays open: edits go to it again.
+        if self.handle.is_some() && self.draft.is_some() && !self.edit_file {
+            self.set_file_target(true);
+        }
+        self.close_sync_dialog();
         if let Some(h) = self.handle.take() {
             backend::spawn(async move { h.close().await }, |_| {});
             if user {
@@ -3366,6 +3568,928 @@ impl App {
     }
 }
 
+// ---- preset files and sync ------------------------------------------------------
+
+impl App {
+    /// Edit of the open preset file (file target): validated, clamped and
+    /// link-mirrored by the draft.
+    fn draft_edit(&mut self, key: Key, value: Value) -> bool {
+        let r = match self.draft.as_mut() {
+            Some(d) => d.edit(key, value),
+            None => return false,
+        };
+        match r {
+            Ok(changed) => {
+                for (k, v) in changed {
+                    self.values.insert(k, v);
+                }
+                self.dirty = true;
+                true
+            }
+            Err(e) => {
+                self.toast(e, true);
+                false
+            }
+        }
+    }
+
+    /// A confirmed live edit also changes the associated file (DSP values
+    /// only; unit settings stay out of preset files).
+    fn mirror_to_draft(&mut self, key: Key, value: &Value) {
+        if let Some(d) = self.draft.as_mut()
+            && d.path_of(&key).is_some_and(|p| !p.starts_with("unit."))
+        {
+            let _ = d.edit(key, value.clone());
+        }
+    }
+
+    /// Set one value on the current target without the vendor's coupled
+    /// writes (channel copies).
+    fn raw_set(&mut self, k: Key, v: Value) -> bool {
+        if self.file_target() {
+            return match self.draft.as_mut().map(|d| d.edit(k, v)) {
+                Some(Ok(changed)) => {
+                    for (k, v) in changed {
+                        self.values.insert(k, v);
+                    }
+                    true
+                }
+                _ => false,
+            };
+        }
+        let Some(h) = self.handle.clone() else {
+            return false;
+        };
+        match h.set(k, v.clone()) {
+            Ok(()) => {
+                self.mirror_to_draft(k, &v);
+                self.values.insert(k, v);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn refresh_file(&mut self) {
+        let (open, target, dirty, title, info) = match &self.draft {
+            Some(d) => (
+                true,
+                self.file_target(),
+                d.is_dirty(),
+                d.title(),
+                format!(
+                    "{} ({}) · {} · {}{}",
+                    d.model.name,
+                    dspctl_proto::setup::skin_id(d.model),
+                    if d.setup.partial {
+                        "partial file: only the listed values are written"
+                    } else {
+                        "complete file: everything it does not list is the unit's own default"
+                    },
+                    d.path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "not saved yet".into()),
+                    d.defaults_build
+                        .map(|b| format!(" · defaults learned from firmware build {b}"))
+                        .unwrap_or_default()
+                ),
+            ),
+            None => (false, false, false, String::new(), String::new()),
+        };
+        let presets = self.model().presets;
+        let slot = self.sync_slot.clamp(1, presets);
+        let names = &self.slot_names;
+        let slot_pv = PV {
+            id: ID_SYNC_SLOT,
+            label: ss("Slot"),
+            kind: 2,
+            widget: 2,
+            value: f32::from(slot) - 1.0,
+            text: ss(names
+                .get(usize::from(slot) - 1)
+                .cloned()
+                .unwrap_or_else(|| format!("{slot}"))),
+            options: self.slot_opts.clone(),
+            enabled: !names.is_empty(),
+            known: !names.is_empty(),
+            ..Default::default()
+        };
+        let old = self.preset_slot_name(slot);
+        let refusal =
+            preset::slot_refusal(self.model(), |k| self.unit_vals().get(k).cloned(), slot);
+        let slot_warn = match refusal {
+            Some(r) => r,
+            None if !Self::slot_empty(&old) => {
+                format!("Slot {slot} \"{old}\" will be overwritten (you are asked to confirm).")
+            }
+            None => String::new(),
+        };
+        self.ui(|u| {
+            u.set_file_open(open);
+            u.set_file_target(target);
+            u.set_file_dirty(dirty);
+            u.set_file_title(ss(&title));
+            u.set_file_info(ss(&info));
+            u.set_sync_slot_pv(slot_pv);
+            u.set_sync_slot_warn(ss(&slot_warn));
+        });
+    }
+
+    /// Device page for the open file: identity and the unit settings the
+    /// file may carry; everything live is hidden.
+    fn refresh_device_offline(&mut self) {
+        let model = self.model();
+        let mut info = vec![
+            KV {
+                k: ss("Model"),
+                v: ss(model.name),
+            },
+            KV {
+                k: ss("Skin"),
+                v: ss(dspctl_proto::setup::skin_id(model)),
+            },
+        ];
+        if let Some(d) = &self.draft {
+            info.push(KV {
+                k: ss("Preset file"),
+                v: ss(d.file_name()),
+            });
+            if let Some(b) = d.defaults_build {
+                info.push(KV {
+                    k: ss("Defaults"),
+                    v: ss(format!("learned from firmware build {b}")),
+                });
+            }
+        }
+        sync(&self.m.info, info);
+        let name_pv = self.pv(Self::gk(&model::UNIT_NAME), Some("Unit name"));
+        let sd_pv = self.pv(Self::gk(&model::STANDBY_DELAY), Some("Auto standby"));
+        self.ui(|u| {
+            u.set_unit_name_pv(name_pv);
+            u.set_standby_delay_pv(sd_pv);
+        });
+    }
+
+    /// List the preset folder: file name and the model each file names.
+    fn refresh_preset_files(&mut self) {
+        let dir = self.cfg.preset_dir();
+        let mut paths = backup::list(&dir);
+        paths.sort();
+        let current = self.draft.as_ref().and_then(|d| d.path.clone());
+        let rows: Vec<PresetFileRow> = paths
+            .iter()
+            .map(|p| {
+                let model = match std::fs::read_to_string(p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| dspctl_proto::setup::Setup::from_toml(&t))
+                {
+                    Ok(s) => match s.model.as_deref() {
+                        Some(m) => match model::by_skin_id(m) {
+                            Some(md) => format!("{} ({m})", md.name),
+                            None => format!("model {m}: unknown to this dspctl build"),
+                        },
+                        None => "model not named ([meta] model)".into(),
+                    },
+                    Err(_) => "not a valid setup file".into(),
+                };
+                PresetFileRow {
+                    name: ss(p
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default()),
+                    model: ss(model),
+                    current: current.as_deref() == Some(p.as_path()),
+                }
+            })
+            .collect();
+        self.preset_paths = paths;
+        sync(&self.m.preset_files, rows);
+        self.ui(|u| u.set_preset_dir(ss(dir.display().to_string())));
+    }
+
+    fn open_preset(&mut self) {
+        let dir = self.cfg.preset_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Some(dialog) = native_dialog() {
+            backend::spawn(
+                async move {
+                    dialog
+                        .set_directory(&dir)
+                        .add_filter("dspctl preset", &["toml"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| {
+                    with_app(|a| {
+                        if let Some(p) = p {
+                            a.open_preset_path(p)
+                        }
+                    })
+                },
+            );
+            return;
+        }
+        self.refresh_preset_files();
+        if self.preset_paths.is_empty() {
+            self.toast(format!("No preset files in {}.", dir.display()), true);
+            return;
+        }
+        let names: Vec<SharedString> = self
+            .preset_paths
+            .iter()
+            .map(|p| {
+                ss(p.file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default())
+            })
+            .collect();
+        self.ui(|u| {
+            u.set_pick_id(ID_OPEN_PRESET);
+            u.set_pick_title(ss("Open preset file"));
+            u.set_pick_options(ModelRc::new(VecModel::from(names)));
+            u.set_pick_current(-1.0);
+            u.set_pick_open(true);
+        });
+    }
+
+    fn open_preset_row(&mut self, i: i32) {
+        if let Some(p) = self.preset_paths.get(i.max(0) as usize).cloned() {
+            self.open_preset_path(p);
+        }
+    }
+
+    fn open_preset_path(&mut self, p: PathBuf) {
+        self.discard_guard("Open another preset file?", move |a| a.load_draft(p));
+    }
+
+    /// Run `then` now, or after confirming that unsaved file changes may go.
+    fn discard_guard(&mut self, title: &str, then: impl FnOnce(&mut App) + 'static) {
+        match &self.draft {
+            Some(d) if d.is_dirty() => {
+                let text = format!(
+                    "\"{}\" has unsaved changes. They are lost if you continue.",
+                    d.file_name()
+                );
+                self.confirm(title, &text, "Discard changes", true, then);
+            }
+            _ => then(self),
+        }
+    }
+
+    fn load_draft(&mut self, p: PathBuf) {
+        let fname = p
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match Draft::open(&p, &defaults::cache_dir()) {
+            Ok(d) => self.install_draft(d),
+            Err(e) => self.confirm(
+                "Cannot open preset file",
+                &format!("\"{fname}\": {e}"),
+                "Close",
+                false,
+                |_| {},
+            ),
+        }
+    }
+
+    fn install_draft(&mut self, d: Draft) {
+        let issues = d.issues();
+        let title = d.file_name();
+        self.close_sync_dialog();
+        self.draft = Some(d);
+        self.set_file_target(true);
+        let blocking = issues.iter().filter(|i| backup::is_blocking(i)).count();
+        if blocking > 0 {
+            self.toast(
+                format!(
+                    "Opened {title}, but it has {blocking} error(s) (e.g. {}). Editing works; Send and Save to slot are refused until they are fixed.",
+                    issues.iter().find(|i| backup::is_blocking(i)).map(|i| i.to_string()).unwrap_or_default()
+                ),
+                true,
+            );
+        } else if self.handle.is_none() {
+            self.toast(
+                format!("Opened {title}. No unit connected: edits change only the file."),
+                false,
+            );
+        }
+        let page = self.ui(|u| u.get_page()).unwrap_or(0);
+        if page == 0 || page == 3 {
+            self.ui(|u| u.set_page(1));
+        }
+        if self.handle.is_some() {
+            self.start_prepare();
+        }
+        self.refresh_preset_files();
+        self.dirty = true;
+    }
+
+    fn new_preset(&mut self) {
+        let dir = defaults::cache_dir();
+        let models: Vec<&'static Model> = match &self.handle {
+            Some(h) => vec![h.model()],
+            None => model::MODELS
+                .iter()
+                .copied()
+                .filter(|m| defaults::cached_offline(&dir, m).is_some())
+                .collect(),
+        };
+        match models.len() {
+            0 => self.confirm(
+                "No learned defaults",
+                &format!(
+                    "A new preset starts from a unit's own defaults, learned once while connected to it. None are cached in {}. Connect to the unit first.",
+                    dir.display()
+                ),
+                "Close",
+                false,
+                |_| {},
+            ),
+            1 => {
+                let m = models[0];
+                self.discard_guard("Start a new preset?", move |a| a.new_preset_for(m));
+            }
+            _ => {
+                let names: Vec<SharedString> = models
+                    .iter()
+                    .map(|m| ss(format!("{} ({})", m.name, dspctl_proto::setup::skin_id(m))))
+                    .collect();
+                self.new_models = models;
+                self.ui(|u| {
+                    u.set_pick_id(ID_NEW_MODEL);
+                    u.set_pick_title(ss("New preset for model"));
+                    u.set_pick_options(ModelRc::new(VecModel::from(names)));
+                    u.set_pick_current(-1.0);
+                    u.set_pick_open(true);
+                });
+            }
+        }
+    }
+
+    fn new_preset_for(&mut self, m: &'static Model) {
+        match Draft::new_from_defaults(m, &defaults::cache_dir()) {
+            Ok(d) => self.install_draft(d),
+            Err(e) => self.confirm(
+                "Cannot start a preset",
+                &e.to_string(),
+                "Close",
+                false,
+                |_| {},
+            ),
+        }
+    }
+
+    fn save_preset(&mut self) {
+        match self.draft.as_ref().map(|d| d.path.clone()) {
+            Some(Some(p)) => self.save_preset_to(p),
+            Some(None) => self.save_preset_as(),
+            None => {}
+        }
+    }
+
+    fn save_preset_as(&mut self) {
+        let Some(d) = &self.draft else { return };
+        let fname = match &d.path {
+            Some(_) => d.file_name(),
+            None => format!(
+                "{}.toml",
+                d.preset_name()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    })
+                    .collect::<String>()
+            ),
+        };
+        let dir = self.cfg.preset_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Some(dialog) = native_dialog() {
+            backend::spawn(
+                async move {
+                    dialog
+                        .set_directory(&dir)
+                        .set_file_name(&fname)
+                        .add_filter("dspctl preset", &["toml"])
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| {
+                    with_app(|a| match p {
+                        Some(p) => a.save_preset_to(p),
+                        None => a.toast("No file chosen; nothing saved.", false),
+                    })
+                },
+            );
+        } else {
+            self.ui(|u| {
+                u.set_entry_id(ID_SAVE_AS);
+                u.set_entry_title(ss("Save preset as"));
+                u.set_entry_initial(ss(&fname));
+                u.set_entry_hint(ss(format!("File name in {}", dir.display())));
+                u.set_entry_password(false);
+                u.set_entry_open(true);
+            });
+        }
+    }
+
+    fn save_preset_to(&mut self, path: PathBuf) {
+        let path = if path.extension().is_none() {
+            path.with_extension(backup::EXT)
+        } else {
+            path
+        };
+        let Some(d) = self.draft.as_mut() else { return };
+        match d.save_to(&path) {
+            Ok(()) => self.toast(format!("Saved {}.", path.display()), false),
+            Err(e) => self.toast(format!("Cannot save {}: {e}", path.display()), true),
+        }
+        self.refresh_preset_files();
+        self.dirty = true;
+    }
+
+    fn close_preset(&mut self) {
+        self.discard_guard("Close the preset file?", |a| a.drop_draft());
+    }
+
+    fn drop_draft(&mut self) {
+        if self.edit_file {
+            self.set_file_target(false);
+        }
+        self.draft = None;
+        self.edit_file = false;
+        if self.handle.is_none() {
+            self.values.clear();
+        }
+        self.close_sync_dialog();
+        self.refresh_preset_files();
+        self.dirty = true;
+    }
+
+    // ---- sync with a connected unit ------------------------------------------
+
+    /// Read the unit, back it up and show the comparison with the file.
+    /// Writes nothing.
+    fn start_prepare(&mut self) {
+        let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
+            return;
+        };
+        let (setup, model) = (d.setup.clone(), d.model);
+        let ro = self.read_only;
+        let backups = self.backup_dir.clone();
+        self.sync_check = None;
+        let cur = self
+            .unit_vals()
+            .get(&Self::gk(&model::PRESET_NUMBER))
+            .and_then(Value::as_int)
+            .filter(|n| (1..=i64::from(self.model().presets)).contains(n));
+        if let Some(n) = cur {
+            self.sync_slot = n as u8;
+        }
+        let name = d.preset_name();
+        self.ui(|u| {
+            u.set_sync_title(ss("Reading the unit…"));
+            u.set_sync_diff(ss(
+                "Reading every value from the unit and writing an automatic backup. Nothing is written to the unit.",
+            ));
+            u.set_sync_refusal(ss(""));
+            u.set_sync_startup_warn(ss(""));
+            u.set_sync_can_send(false);
+            u.set_sync_can_pull(false);
+            u.set_sync_name(ss(&name));
+            u.set_sync_busy(true);
+            u.set_sync_open(true);
+        });
+        backend::spawn(
+            preset::prepare(h, setup, model, defaults::cache_dir(), backups, ro),
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_prepared(r)
+                })
+            },
+        );
+    }
+
+    fn on_prepared(&mut self, r: Result<preset::Prepared, String>) {
+        match r {
+            Ok(p) => {
+                let target = if self.file_target() {
+                    &mut self.unit_values
+                } else {
+                    &mut self.values
+                };
+                for (k, v) in p.unit_values {
+                    target.insert(k, v);
+                }
+                self.refresh_backups();
+                self.sync_check = Some(p.check);
+                self.show_sync(Some(p.backup));
+            }
+            Err(e) => {
+                self.ui(|u| {
+                    u.set_sync_title(ss("Cannot compare with the unit"));
+                    u.set_sync_diff(ss(&e));
+                    u.set_sync_busy(false);
+                });
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn show_sync(&mut self, backup: Option<PathBuf>) {
+        let (Some(c), Some(d)) = (&self.sync_check, &self.draft) else {
+            return;
+        };
+        let unit = self.handle.as_ref().map(|h| {
+            let name = self
+                .unit_vals()
+                .get(&Self::gk(&model::UNIT_NAME))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unit".into());
+            format!("{name} ({})", h.addr().ip())
+        });
+        let title = format!(
+            "{} vs {}",
+            d.file_name(),
+            unit.unwrap_or_else(|| "unit".into())
+        );
+        let mut text = if c.plan.writes.is_empty() {
+            String::new()
+        } else if c.changes.is_empty() {
+            format!(
+                "The unit already matches the file ({} values compared).\n",
+                c.plan.writes.len()
+            )
+        } else {
+            format!(
+                "{} of {} values differ. Unit value -> file value (what Send writes):\n{}",
+                c.changes.len(),
+                c.plan.writes.len(),
+                c.diff_text(300)
+            )
+        };
+        if !c.warnings.is_empty() {
+            text.push_str("\nNotes:\n");
+            for w in c.warnings.iter().take(10) {
+                text.push_str(&format!("• {w}\n"));
+            }
+        }
+        if let Some(raw) = c.startup_raw
+            && let Some(slot) = dspctl_client::sync::startup_slot(raw)
+        {
+            text.push_str(&format!(
+                "\nStartup preset: slot {slot}. A power cycle loads it, so a temporary Send is undone by a reboot.\n"
+            ));
+        }
+        if let Some(b) = backup {
+            text.push_str(&format!("\nThe unit was backed up to {}.", b.display()));
+        }
+        let startup_warn = if c.startup_last() {
+            "The unit's startup preset is \"last setting\": a temporary Send survives a power cycle. Set the startup preset to the slot below so a reboot restores that slot.".to_string()
+        } else {
+            String::new()
+        };
+        let refusal = c.refusal.clone().unwrap_or_default();
+        let (can_send, can_pull) = (c.can_send(), c.can_pull);
+        self.ui(|u| {
+            u.set_sync_title(ss(&title));
+            u.set_sync_diff(ss(text.trim_end()));
+            u.set_sync_refusal(ss(&refusal));
+            u.set_sync_startup_warn(ss(&startup_warn));
+            u.set_sync_can_send(can_send);
+            u.set_sync_can_pull(can_pull);
+            u.set_sync_busy(false);
+            u.set_sync_open(true);
+        });
+        self.dirty = true;
+    }
+
+    fn close_sync_dialog(&mut self) {
+        self.ui(|u| {
+            u.set_sync_open(false);
+            u.set_sync_busy(false);
+        });
+    }
+
+    fn sync_busy(&mut self, on: bool) {
+        self.ui(|u| u.set_sync_busy(on));
+    }
+
+    /// Send (temporary): the file goes to the unit's live state only.
+    fn sync_send(&mut self) {
+        let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
+            return;
+        };
+        if !self.sync_check.as_ref().is_some_and(SyncCheck::can_send) {
+            return;
+        }
+        let (setup, model, ro) = (d.setup.clone(), d.model, self.read_only);
+        self.sync_busy(true);
+        backend::spawn(
+            preset::send(h, setup, model, defaults::cache_dir(), ro),
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_sent(r)
+                })
+            },
+        );
+    }
+
+    fn differ_text(v: &dspctl_client::sync::Verify) -> String {
+        let mut t = String::new();
+        for c in v.differ.iter().take(8) {
+            t.push_str(&format!("\n• {}", c.describe()));
+        }
+        if v.differ.len() > 8 {
+            t.push_str(&format!("\n… and {} more", v.differ.len() - 8));
+        }
+        t
+    }
+
+    fn on_sent(
+        &mut self,
+        r: Result<
+            (
+                dspctl_client::sync::ApplyReport,
+                dspctl_client::sync::Verify,
+            ),
+            String,
+        >,
+    ) {
+        match r {
+            Ok((ap, v)) => {
+                self.close_sync_dialog();
+                self.sync_check = None;
+                self.set_file_target(false);
+                let mut msg = format!(
+                    "The file is on the unit's live state, not stored: {} value(s) written. Re-read from the unit: {}.",
+                    ap.changed,
+                    v.summary()
+                );
+                for (p, why) in ap.problems.iter().take(6) {
+                    msg.push_str(&format!("\n• {p}: {why}"));
+                }
+                msg.push_str(&Self::differ_text(&v));
+                msg.push_str("\n\nEdits now go to the unit; the file stays open (Save writes it, Sync… stores it to a slot).");
+                if self
+                    .startup_raw()
+                    .is_some_and(|r| dspctl_client::sync::startup_slot(r).is_none())
+                {
+                    msg.push_str(
+                        " Startup preset is \"last setting\": this survives a power cycle.",
+                    );
+                }
+                self.confirm(
+                    if v.ok() {
+                        "Sent (temporary)"
+                    } else {
+                        "Sent, but the unit differs"
+                    },
+                    &msg,
+                    "OK",
+                    !v.ok(),
+                    |_| {},
+                );
+            }
+            Err(e) => {
+                self.sync_busy(false);
+                self.ui(|u| u.set_sync_refusal(ss(&e)));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Save to slot: apply, store, recall, verify (0 differ = success).
+    fn sync_store(&mut self, name: String) {
+        let Some(d) = self.draft.as_ref() else { return };
+        if self.handle.is_none() || !self.sync_check.as_ref().is_some_and(SyncCheck::can_send) {
+            return;
+        }
+        let model = d.model;
+        let slot = self.sync_slot;
+        if let Some(why) = preset::slot_refusal(model, |k| self.unit_vals().get(k).cloned(), slot) {
+            self.toast(why, true);
+            return;
+        }
+        let name = preset::clean_name(&name);
+        if name.is_empty() {
+            self.toast("A preset needs a name.", true);
+            return;
+        }
+        let old = self.preset_slot_name(slot);
+        let nm = name.clone();
+        let go = move |a: &mut App| a.do_store(slot, nm);
+        if Self::slot_empty(&old) {
+            go(self);
+        } else {
+            self.confirm(
+                &format!("Overwrite preset {slot} \"{old}\"?"),
+                &format!(
+                    "The file is written to the unit, stored into slot {slot} as \"{name}\", recalled and verified. The preset now in this slot is replaced."
+                ),
+                "Overwrite",
+                true,
+                go,
+            );
+        }
+    }
+
+    fn do_store(&mut self, slot: u8, name: String) {
+        let (Some(h), Some(d)) = (self.handle.clone(), self.draft.as_ref()) else {
+            return;
+        };
+        let (setup, model, ro) = (d.setup.clone(), d.model, self.read_only);
+        self.sync_busy(true);
+        backend::spawn(
+            preset::save_to_slot(h, setup, model, defaults::cache_dir(), ro, slot, name),
+            |r| {
+                with_app(|a| {
+                    a.tick();
+                    a.on_stored(r)
+                })
+            },
+        );
+    }
+
+    fn on_stored(&mut self, r: Result<dspctl_client::sync::StoreReport, String>) {
+        match r {
+            Ok(rep) => {
+                self.close_sync_dialog();
+                self.sync_check = None;
+                self.set_file_target(false);
+                self.reread_preset_names();
+                let v = &rep.verify;
+                let mut msg = if rep.ok() {
+                    format!(
+                        "Stored to preset {}, recalled and re-read: {}. The preset matches the file.",
+                        rep.slot,
+                        v.summary()
+                    )
+                } else {
+                    format!(
+                        "Stored to preset {} and recalled, but the re-read does not match the file: {}. Treat the store as failed.",
+                        rep.slot,
+                        v.summary()
+                    )
+                };
+                msg.push_str(&Self::differ_text(v));
+                if !v.derived.is_empty() {
+                    msg.push_str(&format!(
+                        "\n{} compressor value(s) (comp.*) differ: the unit derives them from the limiter on every recall; not counted.",
+                        v.derived.len()
+                    ));
+                }
+                self.confirm(
+                    if rep.ok() {
+                        "Saved to slot"
+                    } else {
+                        "Save to slot NOT verified"
+                    },
+                    &msg,
+                    "OK",
+                    !rep.ok(),
+                    |_| {},
+                );
+            }
+            Err(e) => {
+                self.sync_busy(false);
+                self.ui(|u| u.set_sync_refusal(ss(&e)));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Pull: replace the file copy with the unit's current state.
+    fn sync_pull(&mut self) {
+        if !self.sync_check.as_ref().is_some_and(|c| c.can_pull) {
+            return;
+        }
+        self.discard_guard("Replace the file with the unit?", |a| {
+            let unit = a.unit_vals().clone();
+            if let Some(d) = a.draft.as_mut() {
+                d.pull(&unit);
+            }
+            a.close_sync_dialog();
+            a.sync_check = None;
+            a.edit_file = false;
+            a.values = unit;
+            a.set_file_target(true);
+            a.toast(
+                "The file now holds the unit's current settings (unsaved). Edits change only the file.",
+                false,
+            );
+        });
+    }
+
+    /// Discard the file and use the unit.
+    fn sync_discard(&mut self) {
+        self.discard_guard("Discard the preset file?", |a| a.drop_draft());
+    }
+
+    fn sync_set_startup(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        let slot = i64::from(self.sync_slot);
+        let ro = self.read_only;
+        self.sync_busy(true);
+        backend::spawn(preset::set_startup(h, slot, ro), move |r| {
+            with_app(|a| {
+                a.tick();
+                match r {
+                    Ok(raw) => {
+                        if let Some(c) = a.sync_check.as_mut() {
+                            c.startup_raw = Some(raw);
+                        }
+                        a.toast(format!("Startup preset set to slot {slot}."), false);
+                        a.show_sync(None);
+                    }
+                    Err(e) => {
+                        a.sync_busy(false);
+                        a.toast(e, true);
+                    }
+                }
+            })
+        });
+    }
+
+    // ---- settings: preset folder ---------------------------------------------
+
+    fn set_preset_dir(&mut self, s: String) {
+        let s = s.trim();
+        if s.is_empty() {
+            self.toast("Enter a folder path, or press Default.", true);
+            return;
+        }
+        self.cfg.preset_dir = Some(PathBuf::from(s));
+        self.save_cfg_and_list();
+    }
+
+    fn default_preset_dir(&mut self) {
+        self.cfg.preset_dir = None;
+        self.save_cfg_and_list();
+    }
+
+    fn save_cfg_and_list(&mut self) {
+        if let Err(e) = self.cfg.save() {
+            self.toast(
+                format!("Cannot save settings to {}: {e}", config::path().display()),
+                true,
+            );
+        } else {
+            self.toast(
+                format!("Preset folder: {}", self.cfg.preset_dir().display()),
+                false,
+            );
+        }
+        self.refresh_preset_files();
+    }
+
+    fn choose_preset_dir(&mut self) {
+        let dir = self.cfg.preset_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        match native_dialog() {
+            Some(dialog) => backend::spawn(
+                async move {
+                    dialog
+                        .set_directory(&dir)
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |p| {
+                    with_app(|a| {
+                        if let Some(p) = p {
+                            a.set_preset_dir(p.display().to_string())
+                        }
+                    })
+                },
+            ),
+            None => self.toast("Type the folder path and press Set.", false),
+        }
+    }
+
+    /// Window close: keep the window while a preset file has unsaved
+    /// changes, and ask first. Returns true to keep the window open.
+    pub fn close_requested(&mut self) -> bool {
+        if self.quit_ok || !self.draft.as_ref().is_some_and(Draft::is_dirty) {
+            return false;
+        }
+        self.discard_guard("Quit dspctl?", |a| {
+            a.quit_ok = true;
+            let _ = slint::quit_event_loop();
+        });
+        true
+    }
+}
+
 /// Native file dialog (desktop, XDG portal on Linux). None on phones or
 /// when DSPCTL_NO_NATIVE_DIALOG is set (then the app-data list is used).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3387,6 +4511,9 @@ struct NoDialog;
 impl NoDialog {
     fn set_directory(self, _: &std::path::Path) -> Self {
         self
+    }
+    async fn pick_folder(self) -> Option<NoHandle> {
+        None
     }
     fn set_file_name(self, _: &str) -> Self {
         self

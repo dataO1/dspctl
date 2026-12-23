@@ -48,6 +48,68 @@ pub struct AppConfig {
     /// most recent first. Checked at startup and first by Scan.
     #[serde(default)]
     pub known_addresses: Vec<String>,
+    /// Folder for preset files (setup TOML); `None`: [`default_preset_dir`].
+    #[serde(default)]
+    pub preset_dir: Option<PathBuf>,
+}
+
+/// Platform conventions for the per-user data directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    /// Linux and other XDG systems.
+    Linux,
+    MacOs,
+    Windows,
+    Android,
+    Ios,
+}
+
+impl Os {
+    pub fn current() -> Self {
+        if cfg!(target_os = "android") {
+            Os::Android
+        } else if cfg!(target_os = "ios") {
+            Os::Ios
+        } else if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else if cfg!(windows) {
+            Os::Windows
+        } else {
+            Os::Linux
+        }
+    }
+}
+
+/// Default preset folder for `os`, with environment lookup `env`.
+/// `$DSPCTL_DATA_DIR/presets` wins everywhere (the app sets it to its
+/// internal data path on Android, like the setup and config locations).
+/// Otherwise: Linux `$XDG_DATA_HOME/dspctl/presets` or
+/// `~/.local/share/dspctl/presets`; macOS and iOS (`$HOME` is the app
+/// container there) `~/Library/Application Support/dspctl/presets`; Windows
+/// `%APPDATA%\dspctl\presets`; Android without the variable `$HOME`.
+pub fn preset_dir_for(os: Os, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(d) = env("DSPCTL_DATA_DIR") {
+        return PathBuf::from(d).join("presets");
+    }
+    let home = || env("HOME").map(PathBuf::from);
+    let base = match os {
+        Os::Linux => env("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".local").join("share"))),
+        Os::MacOs | Os::Ios => home().map(|h| h.join("Library").join("Application Support")),
+        Os::Windows => env("APPDATA").map(PathBuf::from).or_else(|| {
+            env("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Roaming"))
+        }),
+        Os::Android => home(),
+    };
+    base.unwrap_or_else(|| PathBuf::from("."))
+        .join("dspctl")
+        .join("presets")
+}
+
+/// Default preset folder of this platform.
+pub fn default_preset_dir() -> PathBuf {
+    preset_dir_for(Os::current(), |k| std::env::var_os(k))
 }
 
 /// How many reachable addresses are remembered.
@@ -127,6 +189,11 @@ impl AppConfig {
         std::fs::write(p, text)
     }
 
+    /// The preset folder: the configured one, else the platform default.
+    pub fn preset_dir(&self) -> PathBuf {
+        self.preset_dir.clone().unwrap_or_else(default_preset_dir)
+    }
+
     pub fn unit(&self, mac: &str) -> UnitConfig {
         self.units
             .get(mac)
@@ -198,5 +265,91 @@ mod tests {
         let back: AppConfig = serde_json::from_str(&t).unwrap();
         assert_eq!(back.unit("aa").load_of(3), 16);
         assert_eq!(back.unit("zz"), UnitConfig::default());
+        assert_eq!(back.preset_dir, None);
+        assert_eq!(back.preset_dir(), default_preset_dir());
+        c.preset_dir = Some(PathBuf::from("/srv/presets"));
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.preset_dir(), PathBuf::from("/srv/presets"));
+        // Files written before the setting existed still load.
+        let old: AppConfig = serde_json::from_str(r#"{"units":{},"last_address":null}"#).unwrap();
+        assert_eq!(old.preset_dir, None);
+    }
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |k| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn preset_dir_per_os() {
+        let p = |s: &str| PathBuf::from(s);
+        let home = [("HOME", "/home/u")];
+        assert_eq!(
+            preset_dir_for(Os::Linux, env(&home)),
+            p("/home/u/.local/share/dspctl/presets")
+        );
+        assert_eq!(
+            preset_dir_for(
+                Os::Linux,
+                env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/x")])
+            ),
+            p("/x/dspctl/presets")
+        );
+        let mac = p("/home/u")
+            .join("Library")
+            .join("Application Support")
+            .join("dspctl")
+            .join("presets");
+        assert_eq!(preset_dir_for(Os::MacOs, env(&home)), mac);
+        assert_eq!(preset_dir_for(Os::Ios, env(&home)), mac);
+        assert_eq!(
+            preset_dir_for(
+                Os::Windows,
+                env(&[("APPDATA", "C:/Users/u/AppData/Roaming")])
+            ),
+            p("C:/Users/u/AppData/Roaming")
+                .join("dspctl")
+                .join("presets")
+        );
+        assert_eq!(
+            preset_dir_for(Os::Windows, env(&[("USERPROFILE", "C:/Users/u")])),
+            p("C:/Users/u")
+                .join("AppData")
+                .join("Roaming")
+                .join("dspctl")
+                .join("presets")
+        );
+        // The app data dir (set on Android) wins on every platform.
+        for os in [Os::Linux, Os::MacOs, Os::Windows, Os::Android, Os::Ios] {
+            assert_eq!(
+                preset_dir_for(os, env(&[("DSPCTL_DATA_DIR", "/data/app"), ("HOME", "/h")])),
+                p("/data/app/presets")
+            );
+        }
+        assert_eq!(preset_dir_for(Os::Android, env(&[])), p("./dspctl/presets"));
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    #[test]
+    fn current_os_is_linux_here() {
+        assert_eq!(Os::current(), Os::Linux);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn current_os_is_macos_here() {
+        assert_eq!(Os::current(), Os::MacOs);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn current_os_is_windows_here() {
+        assert_eq!(Os::current(), Os::Windows);
     }
 }

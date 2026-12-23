@@ -258,6 +258,30 @@ impl SimHandle {
         self.shared.after_change(&mut d);
     }
 
+    /// Remove a key: the unit stops answering GETs of it, e.g. MODEL_FIRMWARE
+    /// `(13,49,0,0)` for a unit that does not report its model firmware.
+    pub fn remove_value(&self, key: Key) {
+        let mut d = self.shared.dev();
+        d.remove_value(key);
+        self.shared.after_change(&mut d);
+    }
+
+    /// Value of a key stored in preset slot `n` (`None`: empty slot or key
+    /// not part of a preset).
+    pub fn preset_value(&self, n: u8, key: Key) -> Option<Value> {
+        self.shared.dev().preset_value(n, key)
+    }
+
+    /// Power-cycle the unit's state: DSP values come back from the startup
+    /// preset slot, or stay as they are for "last setting" (protocol.md 5.2,
+    /// `(13,43)`). Open connections are not dropped; close sessions first,
+    /// as a real power cycle would.
+    pub fn power_cycle(&self) {
+        let mut d = self.shared.dev();
+        d.power_cycle();
+        self.shared.after_change(&mut d);
+    }
+
     /// NEVER-SEND violations seen so far (protocol.md 1.3).
     pub fn violations(&self) -> Vec<String> {
         self.shared.dev().violations.clone()

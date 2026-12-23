@@ -58,6 +58,28 @@ pub async fn cached(h: &UnitHandle, dir: &Path) -> Result<Option<Setup>> {
         .and_then(|t| Setup::from_toml(&t).ok()))
 }
 
+/// Cached defaults of a model without a unit (offline editing): the cache
+/// file of the highest firmware build learned for this skin id, with that
+/// build. `None` when no unit of this model was ever learned. Never falls
+/// back to the generic model defaults.
+pub fn cached_offline(dir: &Path, model: &Model) -> Option<(i64, Setup)> {
+    let prefix = format!("{}-build", skin_id(model));
+    let mut builds: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            let build = name.strip_prefix(&prefix)?.strip_suffix(".toml")?;
+            Some((build.parse().ok()?, p))
+        })
+        .collect();
+    builds.sort_by_key(|(b, _)| std::cmp::Reverse(*b));
+    builds.into_iter().find_map(|(b, p)| {
+        let setup = Setup::from_toml(&std::fs::read_to_string(p).ok()?).ok()?;
+        (!setup.values.is_empty()).then_some((b, setup))
+    })
+}
+
 /// Load the unit's empty preset, read every parameter and cache the result.
 /// Changes the live sound to the empty preset; the caller applies a setup
 /// or recalls a preset afterwards.
@@ -105,5 +127,33 @@ async fn read_everything(h: &UnitHandle) -> Result<()> {
             Ok(Err(_)) => return Err(Error::Closed),
             Err(_) => return Err(Error::Timeout),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dspctl_proto::model::SBD44_D4;
+
+    #[test]
+    fn offline_lookup_picks_the_highest_build_of_the_model() {
+        let dir = std::env::temp_dir().join(format!("dspctl-defaults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(cached_offline(&dir, &SBD44_D4).is_none());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(cached_offline(&dir, &SBD44_D4).is_none());
+        let m = &SBD44_D4;
+        let file = |gain: f64| format!("[in1]\ngain = {gain:.1}\n");
+        std::fs::write(cache_file(&dir, m, 100), file(-1.0)).unwrap();
+        std::fs::write(cache_file(&dir, m, 51023), file(-2.0)).unwrap();
+        std::fs::write(dir.join("1_2_3-build99999.toml"), file(-3.0)).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let (build, s) = cached_offline(&dir, m).unwrap();
+        assert_eq!(build, 51023);
+        assert_eq!(
+            s.values.get("in1.gain"),
+            Some(&dspctl_proto::setup::EngValue::Number(-2.0))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

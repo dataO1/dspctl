@@ -53,6 +53,48 @@ reports anything the unit clamped. `diff` and `apply` mark values that are
 not in the file and go back to their default with `(default)`. `--store N` saves the result into preset
 slot N afterwards.
 
+## In the app: preset files, offline editing and sync
+
+The GUI edits setup files without a unit (page **Presets**: Open, New from
+unit defaults, Save, Save as, Close; the list shows every `.toml` in the
+preset folder with the model it names).
+
+- **Offline editing** needs the file's model (`[meta] model`) and that
+  model's learned defaults, cached by an earlier contact with such a unit
+  (`dspctl defaults learn --yes`, or a complete setup applied from the app or
+  CLI). Without them the file is refused: dspctl never falls back to generic
+  defaults. Edits change only the in-app copy (header `Preset: x.toml
+  (unsaved)`), clamped and mirrored onto linked partners like the unit does.
+  Save writes the file in this format, keeping `[meta]` name and model.
+  Unsaved changes are confirmed before they are discarded.
+- **Connecting with a file open never writes.** The app reads the unit,
+  writes an automatic backup (to the setups folder) and shows what differs
+  (`unit value -> file value`, `(default)` for resets). Then:
+  - **Send (temporary)** writes the file to the live state only (links
+    first, complete mode with the unit's learned defaults), re-reads and
+    reports `N of M differ`. Nothing is stored.
+  - **Save to slot** applies, stores into the chosen slot with the name,
+    recalls the slot, re-reads and diffs; only `0 differ` counts as success.
+    Overwriting a named slot asks first; read-only factory slots are refused.
+    `comp.*` values the unit derives on recall are reported, not counted.
+  - **Pull from unit** replaces the file copy with the unit's state (unsaved).
+  - **Discard file, use unit** / **Keep editing offline**.
+
+  After Send or Save to slot, edits go live again with the file still open.
+- **Power cycle:** a temporary Send is undone only if the unit's startup
+  preset is a slot. With "last setting" the dialog warns and offers to set
+  the startup preset to the selected slot.
+- **Refused:** a file for another model than the unit's reported skin,
+  files with errors (unknown parameters, wrong types), and read-only
+  connections (read-only mode, or a unit that does not report its model
+  firmware). The output limiter stays capped at +12.6 dB.
+
+The preset folder is set in **Settings**. Default: `$DSPCTL_DATA_DIR/presets`
+if set (Android sets it to the app's data folder), else Linux
+`$XDG_DATA_HOME/dspctl/presets` or `~/.local/share/dspctl/presets`, macOS and
+iOS `~/Library/Application Support/dspctl/presets`, Windows
+`%APPDATA%\dspctl\presets`.
+
 ## Format
 
 ```toml

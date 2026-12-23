@@ -95,6 +95,49 @@ component PresetBar inherits Card {
     }
 }
 
+// ---- preset file bar (a file is open) ---------------------------------------
+
+component FileBar inherits Card {
+    title: Ui.file-target ? "PRESET FILE · EDITS CHANGE ONLY THE FILE" : "PRESET FILE · EDITS GO TO THE UNIT";
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: Ui.file-title;
+            color: Theme.text;
+            font-size: Theme.font;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Btn {
+            text: "Save";
+            primary: Ui.file-dirty;
+            clicked => {
+                Api.save-preset();
+            }
+        }
+        if !Theme.compact: Btn {
+            text: "Save as…";
+            clicked => {
+                Api.save-preset-as();
+            }
+        }
+        if Ui.connected: Btn {
+            text: "Sync…";
+            clicked => {
+                Api.sync-dialog();
+            }
+        }
+        Btn {
+            text: "Close";
+            clicked => {
+                Api.close-preset();
+            }
+        }
+    }
+}
+
 // ---- console strips -----------------------------------------------------------
 
 component VStrip inherits Rectangle {
@@ -393,7 +436,8 @@ export component OverviewPage inherits Rectangle {
                         tint: Ui.temp-level == 2 ? Theme.danger : Ui.temp-level == 1 ? Theme.warn : Theme.dim;
                     }
                 }
-                PresetBar { }
+                if Ui.file-open: FileBar { }
+                if Ui.connected && !Ui.file-target: PresetBar { }
                 if Ui.sync-text != "": Text {
                     text: Ui.sync-text;
                     color: Theme.warn;

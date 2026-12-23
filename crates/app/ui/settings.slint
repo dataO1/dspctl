@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui } from "globals.slint";
 import { Btn, Card, SectionTitle, ParamRow } from "widgets.slint";
 
@@ -34,6 +34,48 @@ export component SettingsPage inherits Rectangle {
                     color: Theme.dim;
                     font-size: Theme.small;
                     wrap: word-wrap;
+                }
+            }
+            Card {
+                title: "PRESET FOLDER";
+                Text {
+                    text: "Where preset files (setup TOML) are listed, opened and saved. Automatic backups made before a sync go to " + Ui.backup-dir + ".";
+                    color: Theme.dim;
+                    font-size: Theme.font;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    dir := LineEdit {
+                        text: Ui.preset-dir;
+                        min-height: Theme.touch;
+                        font-size: Theme.font;
+                        accepted(t) => {
+                            Api.set-preset-dir(t);
+                        }
+                    }
+                    Btn {
+                        text: "Set";
+                        clicked => {
+                            Api.set-preset-dir(dir.text);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Btn {
+                        text: "Choose…";
+                        clicked => {
+                            Api.choose-preset-dir();
+                        }
+                    }
+                    Btn {
+                        text: "Default";
+                        clicked => {
+                            Api.default-preset-dir();
+                        }
+                    }
                 }
             }
             Card {

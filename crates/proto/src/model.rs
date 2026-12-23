@@ -769,6 +769,16 @@ pub static SBD44_D4: Model = Model {
 
 pub static MODELS: &[&Model] = &[&SBD44_D4];
 
+/// Supported model for a skin id as written in setup files (`"1_10_51"`).
+pub fn by_skin_id(id: &str) -> Option<&'static Model> {
+    let mut parts = id.trim().split('_').map(|p| p.parse::<u8>().ok());
+    let skin = [parts.next()??, parts.next()??, parts.next()??];
+    if parts.next().is_some() {
+        return None;
+    }
+    MODELS.iter().copied().find(|m| m.matches(skin))
+}
+
 /// Commands dspctl offers. Everything in [`command::FORBIDDEN`] is refused.
 pub const COMMANDS: &[(u8, &str)] = &[
     (command::LOAD_PRESET, "Load preset"),
@@ -999,6 +1009,21 @@ pub fn check_write(model: &Model, key: &Key, raw: i64) -> Result<i64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skin_id_lookup() {
+        for m in MODELS {
+            let [a, b, c] = m.skin;
+            assert!(std::ptr::eq(
+                by_skin_id(&format!("{a}_{b}_{c}")).unwrap(),
+                *m
+            ));
+        }
+        assert!(by_skin_id("9_9_9").is_none());
+        assert!(by_skin_id("1_10").is_none());
+        assert!(by_skin_id("1_10_51_2").is_none());
+        assert!(by_skin_id("x").is_none());
+    }
 
     #[test]
     fn sbd44_layout() {

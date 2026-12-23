@@ -104,7 +104,7 @@ component EqGraph inherits Rectangle {
         }
     }
     TouchArea {
-        enabled: Ui.connected;
+        enabled: Ui.editing;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 Api.graph-press(self.mouse-x / root.width, self.mouse-y / root.height, root.width, root.height);

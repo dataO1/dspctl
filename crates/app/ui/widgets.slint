@@ -571,7 +571,7 @@ export component SectionTitle inherits Text {
 }
 
 export component Placeholder inherits Rectangle {
-    in property <string> text: "Connect to a unit on the Devices page first.";
+    in property <string> text: "Connect to a unit on the Devices page, or open a preset file on the Presets page.";
     VerticalLayout {
         alignment: center;
         padding: 20px;
@@ -585,12 +585,20 @@ export component Placeholder inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             padding-top: 12px;
+            spacing: 8px;
             Btn {
                 text: "Go to Devices";
                 primary: true;
                 clicked => {
                     Ui.page = 0;
                     Api.page-changed(0);
+                }
+            }
+            Btn {
+                text: "Presets";
+                clicked => {
+                    Ui.page = 3;
+                    Api.page-changed(3);
                 }
             }
         }
@@ -1015,6 +1023,142 @@ export component StoreDialog inherits Backdrop {
                             clicked => {
                                 Ui.store-open = false;
                                 Api.store-commit(Ui.store-name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Connecting with a preset file open: the diff file vs unit and the
+/// choices. Nothing is written before a button is pressed.
+export component SyncDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 640px);
+                height: min(root.height - 32px, body.preferred-height);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                body := VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: Ui.sync-title;
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        min-height: 80px;
+                        preferred-height: min(260px, diff.preferred-height);
+                        diff := Text {
+                            width: parent.width - 12px;
+                            text: Ui.sync-diff;
+                            color: Theme.text;
+                            font-size: Theme.small;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if Ui.sync-refusal != "": Text {
+                        text: Ui.sync-refusal;
+                        color: Theme.danger;
+                        font-size: Theme.font;
+                        wrap: word-wrap;
+                    }
+                    if Ui.sync-startup-warn != "": VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: Ui.sync-startup-warn;
+                            color: Theme.warn;
+                            font-size: Theme.font;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Btn {
+                                text: "Set startup to the slot below";
+                                enabled: Ui.sync-can-send && !Ui.sync-busy;
+                                clicked => {
+                                    Api.sync-set-startup();
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Combo {
+                            pv: Ui.sync-slot-pv;
+                            min-w: 180px;
+                            max-w: 280px;
+                        }
+                        LineEdit {
+                            text <=> Ui.sync-name;
+                            min-height: Theme.touch;
+                            font-size: Theme.font;
+                            placeholder-text: "preset name (16 characters)";
+                        }
+                    }
+                    if Ui.sync-slot-warn != "": Text {
+                        text: Ui.sync-slot-warn;
+                        color: Theme.warn;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                    if Ui.sync-busy: Text {
+                        text: "Working… (reading, writing and verifying the unit)";
+                        color: Theme.accent;
+                        font-size: Theme.font;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Btn {
+                            text: "Send (temporary)";
+                            primary: true;
+                            enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            clicked => {
+                                Api.sync-send();
+                            }
+                        }
+                        Btn {
+                            text: "Save to slot";
+                            enabled: Ui.sync-can-send && !Ui.sync-busy;
+                            clicked => {
+                                Api.sync-store(Ui.sync-name);
+                            }
+                        }
+                        Btn {
+                            text: "Pull from unit";
+                            enabled: Ui.sync-can-pull && !Ui.sync-busy;
+                            clicked => {
+                                Api.sync-pull();
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Btn {
+                            text: "Discard file, use unit";
+                            enabled: !Ui.sync-busy;
+                            clicked => {
+                                Api.sync-discard();
+                            }
+                        }
+                        Btn {
+                            text: "Keep editing offline";
+                            enabled: !Ui.sync-busy;
+                            clicked => {
+                                Api.sync-close();
                             }
                         }
                     }

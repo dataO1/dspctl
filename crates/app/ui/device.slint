@@ -62,7 +62,7 @@ export component DevicePage inherits Rectangle {
             }
             Card {
                 title: "POWER";
-                HorizontalLayout {
+                if Ui.connected && !Ui.file-target: HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     Badge {
@@ -97,23 +97,23 @@ export component DevicePage inherits Rectangle {
                 ParamRow {
                     pv: Ui.standby-delay-pv;
                 }
-                ParamRow {
+                if Ui.connected && !Ui.file-target: ParamRow {
                     pv: Ui.startup-pv;
                 }
             }
-            Card {
+            if Ui.connected && !Ui.file-target: Card {
                 title: "STATUS FLAGS";
                 Chips {
                     flags: Ui.status-flags;
                 }
             }
-            Card {
+            if Ui.connected && !Ui.file-target: Card {
                 title: "FRONT PANEL";
                 for p in Ui.panel-toggles: ParamRow {
                     pv: p;
                 }
             }
-            Card {
+            if Ui.connected && !Ui.file-target: Card {
                 title: "ACCESS";
                 Text {
                     text: "Current user level: " + Ui.user-level;
@@ -152,7 +152,7 @@ export component DevicePage inherits Rectangle {
                     flags: Ui.rights;
                 }
             }
-            Card {
+            if Ui.connected && !Ui.file-target: Card {
                 title: "NETWORK";
                 Text {
                     text: Ui.net-text;

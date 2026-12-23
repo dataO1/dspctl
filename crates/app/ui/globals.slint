@@ -114,6 +114,13 @@ export struct PresetRow {
     startup: bool,
 }
 
+/// One preset file in the preset folder.
+export struct PresetFileRow {
+    name: string,
+    model: string,
+    current: bool,
+}
+
 export struct GridLine {
     pos: float,
     label: string,
@@ -169,6 +176,25 @@ export global Api {
     callback save-file();
     callback load-file();
     callback mixer-preset(int);
+    // Preset files (offline editing) and sync with a unit.
+    callback open-preset();
+    callback open-preset-row(int);
+    callback new-preset();
+    callback save-preset();
+    callback save-preset-as();
+    callback close-preset();
+    callback refresh-presets();
+    callback sync-dialog();
+    callback sync-send();
+    callback sync-store(string);
+    callback sync-pull();
+    callback sync-discard();
+    callback sync-close();
+    callback sync-set-startup();
+    // Settings: preset folder.
+    callback set-preset-dir(string);
+    callback choose-preset-dir();
+    callback default-preset-dir();
     callback confirm-ok();
     callback confirm-cancel();
 }
@@ -179,6 +205,29 @@ export global Ui {
     // Number field that accepts mouse-wheel steps (last clicked one).
     in-out property <int> armed-id: -1;
     in-out property <bool> connected: false;
+    // The editor pages have something to show: a unit or an open preset file.
+    in-out property <bool> editing: false;
+    // A preset file is open (associated), and whether edits go to it (true)
+    // or to the live unit (false).
+    in-out property <bool> file-open: false;
+    in-out property <bool> file-target: false;
+    in-out property <bool> file-dirty: false;
+    in-out property <string> file-title: "";
+    in-out property <string> file-info: "";
+    in-out property <string> preset-dir: "";
+    in-out property <[PresetFileRow]> preset-files;
+    // Sync dialog (connecting with a file open).
+    in-out property <bool> sync-open: false;
+    in-out property <bool> sync-busy: false;
+    in-out property <string> sync-title: "";
+    in-out property <string> sync-diff: "";
+    in-out property <string> sync-refusal: "";
+    in-out property <string> sync-startup-warn: "";
+    in-out property <bool> sync-can-send: false;
+    in-out property <bool> sync-can-pull: false;
+    in-out property <PV> sync-slot-pv;
+    in-out property <string> sync-name: "";
+    in-out property <string> sync-slot-warn: "";
     in-out property <string> conn-text: "Not connected";
     in-out property <int> conn-level: 2;
     in-out property <string> unit-title: "dspctl";

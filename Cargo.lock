@@ -1237,6 +1237,7 @@ version = "0.1.0"
 dependencies = [
  "dspctl-client",
  "dspctl-proto",
+ "dspctl-sim",
  "rfd",
  "serde",
  "serde_json",

@@ -66,3 +66,6 @@ name = "android.permission.ACCESS_WIFI_STATE"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+
+[dev-dependencies]
+dspctl-sim = { path = "../sim" }

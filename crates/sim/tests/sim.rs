@@ -1068,3 +1068,41 @@ fn defaults_are_realistic_and_local_is_fast() {
     assert!(l.first_reply_delay.is_zero());
     let _ = EngValue::Bool(true);
 }
+
+#[tokio::test]
+async fn power_cycle_loads_the_startup_preset_or_keeps_the_last_setting() {
+    let h = dspctl_sim::spawn(SimConfig::local()).await.unwrap();
+    let gain = k(0, 0, 0, 0);
+    let startup = k(13, 43, 0, 0);
+    let stored = h.preset_value(1, gain).unwrap();
+    assert_eq!(h.preset_value(50, gain), None, "slot 50 is empty");
+    // Startup = preset 1: a live change is gone after the power cycle.
+    h.set_value(gain, Value::Int(-1100));
+    h.power_cycle();
+    assert_eq!(h.value(gain), Some(stored.clone()));
+    assert_eq!(h.value(k(9, 18, 0, 0)), Some(Value::Int(1)));
+    // Startup = last setting (252): the live state survives.
+    h.set_value(startup, Value::Int(252));
+    h.set_value(gain, Value::Int(-1100));
+    h.power_cycle();
+    assert_eq!(h.value(gain), Some(Value::Int(-1100)));
+    // Startup = an empty slot: the empty preset is loaded.
+    h.set_value(startup, Value::Int(50));
+    h.power_cycle();
+    let empty = Setup::from_toml(EMPTY_TOML).unwrap();
+    let want = empty.values.get("in1.gain").unwrap();
+    let p = setup::paths(&SBD44_D4)
+        .into_iter()
+        .find(|(path, _)| path == "in1.gain")
+        .unwrap()
+        .1;
+    assert_eq!(
+        setup::to_eng(&p, &h.value(gain).unwrap()).as_ref(),
+        Some(want)
+    );
+    // Standby ends with the power cycle.
+    h.set_value(k(13, 35, 0, 0), Value::Int(0x7501 | 0x4));
+    h.power_cycle();
+    assert_eq!(h.value(k(13, 35, 0, 0)), Some(Value::Int(0x7501)));
+    h.shutdown().await;
+}

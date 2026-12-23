@@ -130,6 +130,35 @@ pub fn is_once(k: &Key) -> bool {
         )
 }
 
+/// Link flag `(10,25,first_of_pair,2)` of the channel pair `ch` belongs to.
+pub const fn link_key(ch: u8) -> Key {
+    key(StructId::LINK, MemberId::LINK, ch & !1, 2)
+}
+
+/// Whether the unit copies a write of `k` onto the partner channel while the
+/// pair is linked. Struct exclusions follow the vendor (device-model U15):
+/// link, names, globals, presets, mixer, commands, UI, HPF/LPF gain and Q,
+/// and mute.
+pub fn link_mirrored(model: &Model, k: &Key) -> bool {
+    let excluded = matches!(
+        k.struct_id,
+        StructId::LINK
+            | StructId::CHANNEL
+            | StructId::GLOBAL
+            | StructId::PRESET_GLOBAL
+            | StructId::MIXER
+            | StructId::COMMAND
+            | StructId::UI_CONTROL
+            | StructId::MUTE
+            | StructId::FIR
+            | StructId::FIR_BLOCK
+    ) || (matches!(k.struct_id, StructId::HPF | StructId::LPF)
+        && matches!(k.member_id, MemberId::GAIN | MemberId::Q));
+    let valid = k.channel < model.inputs
+        || (k.channel >= OUTPUT_BASE && k.channel < OUTPUT_BASE + model.outputs);
+    !excluded && valid
+}
+
 /// Keys never cached or published (pulses and typed secrets).
 fn is_private(k: &Key) -> bool {
     k.struct_id == StructId::COMMAND
@@ -516,29 +545,10 @@ impl UnitHandle {
     }
 
     fn linked_partner(&self, k: &Key) -> Option<Key> {
-        let excluded = matches!(
-            k.struct_id,
-            StructId::LINK
-                | StructId::CHANNEL
-                | StructId::GLOBAL
-                | StructId::PRESET_GLOBAL
-                | StructId::MIXER
-                | StructId::COMMAND
-                | StructId::UI_CONTROL
-                | StructId::MUTE
-                | StructId::FIR
-                | StructId::FIR_BLOCK
-        ) || (matches!(k.struct_id, StructId::HPF | StructId::LPF)
-            && matches!(k.member_id, MemberId::GAIN | MemberId::Q));
-        let m = self.sh.model;
-        let valid = k.channel < m.inputs
-            || (k.channel >= OUTPUT_BASE && k.channel < OUTPUT_BASE + m.outputs);
-        if excluded || !valid {
+        if !link_mirrored(self.sh.model, k) {
             return None;
         }
-        let first = k.channel & !1;
-        let link = key(StructId::LINK, MemberId::LINK, first, 2);
-        (self.state().int(&link) == Some(1)).then_some(Key {
+        (self.state().int(&link_key(k.channel)) == Some(1)).then_some(Key {
             channel: k.channel ^ 1,
             ..*k
         })

@@ -1091,6 +1091,60 @@ impl Device {
         }
     }
 
+    /// Power cycle (docs/protocol.md 5.2, STARTUP_PRESET (13,43)): the DSP
+    /// state comes back from the startup preset slot (low byte 1..=100), or
+    /// stays what it was at power-off for "last setting" (252, the unit
+    /// keeps it in its last-setting flash slot, device-model.md 7.1). An
+    /// empty startup slot loads the empty preset, like a recall of it.
+    /// Standby ends and the login level returns to the power-on level.
+    pub fn power_cycle(&mut self) {
+        let startup = self.int(K_STARTUP_PRESET) & 0xFF;
+        let changed = self.status() & status::PRESET_CHANGED;
+        if startup == 252 {
+            info!("power cycle: restoring last setting");
+        } else {
+            let n = startup.clamp(1, i64::from(PRESET_SLOTS)) as u8;
+            self.values
+                .insert(K_PRESET_NUMBER, Value::Int(i64::from(n)));
+            match self.selected_preset().cloned() {
+                Some(p) => {
+                    info!("power cycle: loading startup preset {n} \"{}\"", p.name);
+                    self.recall(&p);
+                }
+                None => {
+                    info!("power cycle: startup preset {n} is empty, loading empty preset");
+                    self.load_empty();
+                }
+            }
+        }
+        let mut st = DEFAULT_STATUS as u32 & !status::PRESET_CHANGED;
+        if startup == 252 {
+            st |= changed;
+        }
+        self.values.insert(K_STATUS, Value::Int(i64::from(st)));
+        let lvl = if self.cfg.start_locked {
+            user::LOCKED
+        } else {
+            user::ADMIN
+        };
+        self.values
+            .insert(K_CURRENT_USER, Value::Int(i64::from(lvl)));
+        self.dirty = true;
+    }
+
+    /// Value of a key stored in preset slot `n` (tests).
+    pub fn preset_value(&self, n: u8, k: Key) -> Option<Value> {
+        let p = self.presets.get(usize::from(n))?.as_ref()?;
+        p.snap.values.get(&k).cloned()
+    }
+
+    /// Forget a key: the unit no longer answers GETs of it (e.g. a unit that
+    /// does not report MODEL_FIRMWARE).
+    pub fn remove_value(&mut self, k: Key) {
+        self.values.remove(&k);
+        self.dirty = true;
+    }
+
     fn load_empty(&mut self) {
         let p = Preset {
             name: "Empty".into(),

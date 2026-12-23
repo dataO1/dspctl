@@ -7,6 +7,7 @@ pub mod backup;
 pub mod config;
 pub mod curves;
 pub mod params;
+pub mod preset;
 pub mod ui;
 
 use std::time::Duration;
@@ -42,6 +43,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let _ = backend::runtime();
     let w = AppWindow::new()?;
     let _app = ui::App::install(&w);
+    // Unsaved preset-file changes are confirmed before the window closes.
+    w.window().on_close_requested(|| {
+        let mut keep = false;
+        ui::with_app(|a| keep = a.close_requested());
+        if keep {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,

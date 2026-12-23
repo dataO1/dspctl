@@ -7,6 +7,7 @@ pub mod defaults;
 pub mod discovery;
 pub mod session;
 pub mod state;
+pub mod sync;
 
 use std::net::SocketAddr;
 use std::time::Duration;

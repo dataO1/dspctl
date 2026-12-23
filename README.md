@@ -27,6 +27,7 @@ reimplemented for interoperability with hardware the authors own.
 | Channel editor | Interactive EQ graph with draggable bands, 15 input / 10 output PEQ bands, crossovers (Butterworth, Bessel, Linkwitz-Riley up to LR48), speaker delay, alignment delay, copy to other channels |
 | Dynamics | Peak limiter with dBu, volt and watt equivalents for your amplifier gain and speaker load, RMS compressor, 4 band-limited compressors |
 | Presets | 100 slots: list, recall, store, rename, power-on preset; complete setup files in TOML; full raw backup and restore |
+| Preset files | Edit setup files without a unit (needs the unit's learned defaults), a preset folder with a file list, and a safe sync on connect: backup and diff first, then Send (temporary), Save to slot (store, recall, verify) or Pull ([details](docs/setup-files.md#in-the-app-preset-files-offline-editing-and-sync)) |
 | Device | Unit name, firmware, status flags, standby and wake, locate, auto-standby, network settings, login |
 | Safety | Output limiter capped at the factory +12.6 dB, read-only mode, firmware/bootloader/factory commands are never sent |
 | Simulator | `dspctl-sim` behaves like the real D4-3500 (measured empty preset, linked pairs, request and reply limits, one controller at a time), so everything can be developed and tested without hardware |
