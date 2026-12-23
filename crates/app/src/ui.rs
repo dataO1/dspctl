@@ -5856,12 +5856,19 @@ impl App {
                 max_text: ss(format!("{:+.1} dB", p.max_db)),
                 min_text: ss(format!("{:+.1} dB", p.min_db)),
                 current: targets::resolved(model, &defaults, &c.bands) == cur,
+                first_unnamed: false,
             }
         };
+        let first_unnamed = self.curve_list.iter().position(|c| c.name.is_none());
         let items: Vec<CurveItem> = self
             .curve_list
             .iter()
-            .map(|c| item(c, c.label(), &c.bands))
+            .enumerate()
+            .map(|(i, c)| {
+                let mut it = item(c, c.label(), &c.bands);
+                it.first_unnamed = Some(i) == first_unnamed && i > 0;
+                it
+            })
             .collect();
         let target = self.draft.as_ref().and_then(|d| d.setup.target.clone());
         let matching = self
@@ -5962,6 +5969,38 @@ impl App {
         let model = d.model;
         let bands = targets::bands_of(&d.setup, "in1");
         let dir = self.cfg.preset_dir();
+        // A new name for a curve that exists unchanged is a rename: the old
+        // file goes and the presets that used it follow the new name.
+        let mut renamed = None;
+        if let Some((_, defaults)) = defaults::cached_offline(&defaults::cache_dir(), model) {
+            let named = targets::named(&dir, model);
+            if !named
+                .iter()
+                .any(|c| c.name.as_deref() == Some(name.as_str()))
+            {
+                let mine = targets::resolved(model, &defaults, &bands);
+                let target = d.setup.target.clone();
+                let twin = named
+                    .iter()
+                    .filter(|c| targets::resolved(model, &defaults, &c.bands) == mine)
+                    .max_by_key(|c| c.name == target);
+                if let Some(t) = twin
+                    && let (Some(old), Some(path)) = (t.name.clone(), t.path.clone())
+                {
+                    let _ = std::fs::remove_file(&path);
+                    for f in self.library_files.clone() {
+                        if f.setup.as_ref().and_then(|s| s.target.as_deref()) == Some(old.as_str())
+                            && Some(&f.path) != d.path.as_ref()
+                            && let Ok(mut dr) = Draft::open(&f.path, &defaults::cache_dir())
+                        {
+                            dr.set_target(Some(name.clone()));
+                            let _ = dr.save_to(&f.path);
+                        }
+                    }
+                    renamed = Some(old);
+                }
+            }
+        }
         if let Err(e) = targets::save(&dir, model, &name, &bands) {
             self.toast(format!("Cannot save the curve: {e}"), true);
             return;
@@ -5984,7 +6023,10 @@ impl App {
         if let Some(d) = self.draft.as_mut() {
             d.set_target(Some(name.clone()));
         }
-        let mut msg = format!("Curve \"{name}\" saved.");
+        let mut msg = match &renamed {
+            Some(old) => format!("Curve \"{old}\" renamed to \"{name}\"."),
+            None => format!("Curve \"{name}\" saved."),
+        };
         if !updated.is_empty() {
             msg.push_str(&format!(
                 " Also updated preset(s) {} (stored on the amp at the next connect).",

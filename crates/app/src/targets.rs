@@ -98,7 +98,7 @@ fn to_setup(name: &str, model: &Model, bands: &Bands) -> Setup {
 pub fn stem(name: &str) -> String {
     name.chars()
         .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+            if c.is_alphanumeric() || "-_ +.".contains(c) {
                 c
             } else {
                 '_'

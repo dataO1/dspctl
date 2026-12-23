@@ -466,7 +466,7 @@ export component CurvePickDialog inherits Backdrop {
             alignment: center;
             Rectangle {
                 width: min(root.width - 32px, 520px);
-                height: min(root.height - 48px, 120px + Ui.curve-items.length * 70px);
+                height: min(root.height - 48px, 150px + Ui.curve-items.length * 70px);
                 background: Theme.panel2;
                 border-radius: 10px;
                 border-width: 1px;
@@ -485,7 +485,22 @@ export component CurvePickDialog inherits Backdrop {
                             width: csv.visible-width;
                             alignment: start;
                             spacing: 6px;
-                            for c[i] in Ui.curve-items: Rectangle {
+                            for c[i] in Ui.curve-items: VerticalLayout {
+                                spacing: 4px;
+                                if c.first-unnamed: VerticalLayout {
+                                    padding-top: 6px;
+                                    spacing: 4px;
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+                                    Text {
+                                        text: "Unnamed · input EQs found in presets";
+                                        color: Theme.dim;
+                                        font-size: Theme.small;
+                                    }
+                                }
+                                Rectangle {
                                 height: 64px;
                                 border-radius: 6px;
                                 background: c.current ? Theme.accent.with-alpha(0.18) : ta.has-hover ? Theme.field : transparent;
@@ -508,6 +523,7 @@ export component CurvePickDialog inherits Backdrop {
                                         Ui.curve-picker-open = false;
                                         Api.pick-curve(i);
                                     }
+                                }
                                 }
                             }
                         }
