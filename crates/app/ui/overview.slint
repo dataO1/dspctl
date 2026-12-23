@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui, Strip, MeterV, MixRow, PV } from "globals.slint";
-import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader, VMeter } from "widgets.slint";
+import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader, VMeter, NumberField } from "widgets.slint";
 
 // ---- console strips -----------------------------------------------------------
 
@@ -9,7 +9,7 @@ component VStrip inherits Rectangle {
     in property <MeterV> m;
     in property <length> w: Theme.compact ? 104px : Theme.wide ? 140px : 116px;
     width: root.w;
-    height: Theme.wide ? 660px : 470px;
+    height: Theme.wide ? 712px : 522px;
     background: Theme.panel;
     border-radius: 8px;
     border-width: 1px;
@@ -117,6 +117,29 @@ component VStrip inherits Rectangle {
         }
         if !root.s.has-link: Rectangle {
             height: Theme.touch;
+        }
+        if root.s.ch >= 128: VerticalLayout {
+            spacing: 2px;
+            vertical-stretch: 0;
+            Text {
+                text: "Alignment";
+                color: Theme.dim;
+                font-size: 10px;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                vertical-stretch: 0;
+                NumberField {
+                    pv: root.s.align;
+                    width: root.width - 16px;
+                    font-size: Theme.small;
+                }
+            }
+        }
+        if root.s.ch < 128: Rectangle {
+            height: Theme.touch + 14px;
+            vertical-stretch: 0;
         }
     }
 }

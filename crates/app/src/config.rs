@@ -19,6 +19,10 @@ pub const DBU_REF_V: f64 = 0.7746;
 pub struct UnitConfig {
     pub amp_gain_db: f64,
     pub loads: Vec<u32>,
+    /// Speaker alignment per output (raw, cm): where the speakers stand, so
+    /// it is restored on connect and kept across preset changes.
+    #[serde(default)]
+    pub align: Option<Vec<i64>>,
 }
 
 impl Default for UnitConfig {
@@ -26,6 +30,7 @@ impl Default for UnitConfig {
         Self {
             amp_gain_db: DEFAULT_AMP_GAIN_DB,
             loads: vec![DEFAULT_LOAD_OHMS; 4],
+            align: None,
         }
     }
 }
@@ -305,6 +310,7 @@ mod tests {
             UnitConfig {
                 amp_gain_db: 38.5,
                 loads: vec![4, 8, 8, 16],
+                align: Some(vec![0, 15, 40, 40]),
             },
         );
         let t = serde_json::to_string(&c).unwrap();

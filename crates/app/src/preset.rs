@@ -81,6 +81,99 @@ pub fn model_of(setup: &Setup) -> Result<&'static Model, OpenError> {
     }
 }
 
+/// Setup paths that belong to the session, not to a preset: speaker
+/// alignment depends on where the speakers stand, so it survives preset
+/// changes and is never written to preset files or slots by this app.
+pub fn is_session_path(path: &str) -> bool {
+    path.ends_with(".align_delay")
+}
+
+/// Keep only what a preset slot holds: no session values, and no settings
+/// of a switched-off PEQ band (the unit does not store them: after a
+/// recall such a band is back at the empty preset's values).
+pub fn slot_writes(writes: &mut Vec<setup::Write>) {
+    let off: std::collections::HashSet<String> = writes
+        .iter()
+        .filter(|w| w.path.contains(".peq.") && w.path.ends_with(".on") && w.value == Value::Int(0))
+        .map(|w| w.path.trim_end_matches(".on").to_string())
+        .collect();
+    writes.retain(|w| {
+        if is_session_path(&w.path) {
+            return false;
+        }
+        match w.path.rsplit_once('.') {
+            Some((band, leaf)) if off.contains(band) => !matches!(leaf, "type" | "freq" | "q" | "gain"),
+            _ => true,
+        }
+    });
+}
+
+/// `setup` without its session values.
+pub fn without_session(setup: &Setup) -> Setup {
+    let mut s = setup.clone();
+    s.values.retain(|p, _| !is_session_path(p));
+    s
+}
+
+/// A setup file's text without session values (alignment).
+fn strip_session_toml(text: &str) -> String {
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return text.to_string();
+    };
+    fn strip(t: &mut toml_edit::Table, prefix: &str) {
+        let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
+        for k in keys {
+            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            if is_session_path(&path) {
+                t.remove(&k);
+            } else if let Some(sub) = t.get_mut(&k).and_then(|i| i.as_table_mut()) {
+                strip(sub, &path);
+            }
+        }
+    }
+    strip(doc.as_table_mut(), "");
+    doc.to_string()
+}
+
+/// `new` written into the layout of `old`: values and tables of `new`,
+/// comments and order of `old` where the key exists in both. Keys `new`
+/// lacks are removed. `None` when either does not parse.
+pub fn merge_toml(old: &str, new: &str) -> Option<String> {
+    let mut dst: toml_edit::DocumentMut = old.parse().ok()?;
+    let src: toml_edit::DocumentMut = new.parse().ok()?;
+    merge_table(dst.as_table_mut(), src.as_table());
+    Some(dst.to_string())
+}
+
+fn merge_table(dst: &mut toml_edit::Table, src: &toml_edit::Table) {
+    use toml_edit::Item;
+    let gone: Vec<String> = dst
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .filter(|k| !src.contains_key(k))
+        .collect();
+    for k in gone {
+        dst.remove(&k);
+    }
+    for (k, sv) in src.iter() {
+        match (dst.get_mut(k), sv) {
+            (Some(Item::Table(dt)), Item::Table(st)) => merge_table(dt, st),
+            (Some(Item::Value(dv)), Item::Value(nv)) => {
+                let same = dv.clone().decorated("", "").to_string()
+                    == nv.clone().decorated("", "").to_string();
+                if !same {
+                    let decor = dv.decor().clone();
+                    *dv = nv.clone();
+                    *dv.decor_mut() = decor;
+                }
+            }
+            _ => {
+                dst.insert(k, sv.clone());
+            }
+        }
+    }
+}
+
 /// The in-app copy of a preset file.
 #[derive(Debug, Clone)]
 pub struct Draft {
@@ -113,8 +206,10 @@ impl Draft {
     ) -> Self {
         let paths = setup::paths(model)
             .into_iter()
+            .filter(|(path, _)| !is_session_path(path))
             .map(|(path, p)| (p.key, (path, p)))
             .collect();
+        let setup = without_session(&setup);
         let mut d = Draft {
             path,
             setup,
@@ -361,7 +456,7 @@ impl Draft {
 
     /// The file text (complete setup format, `[meta]` name and model kept).
     pub fn to_toml(&self) -> String {
-        self.setup.to_toml(self.model)
+        strip_session_toml(&self.setup.to_toml(self.model))
     }
 
     /// Write the file and remember the path.
@@ -369,7 +464,13 @@ impl Draft {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.to_toml())?;
+        let text = self.to_toml();
+        // Keep the existing file's comments and layout: only values change.
+        let text = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|old| merge_toml(&old, &text))
+            .unwrap_or(text);
+        std::fs::write(path, text)?;
         self.path = Some(path.to_path_buf());
         self.mark_saved();
         Ok(())
@@ -481,7 +582,8 @@ pub fn check(
             ..Default::default()
         };
     }
-    let plan = sync::plan(setup, file_model, unit_defaults);
+    let mut plan = sync::plan(setup, file_model, unit_defaults);
+    plan.writes.retain(|w| !is_session_path(&w.path));
     let blocking: Vec<String> = plan
         .issues
         .iter()
@@ -624,7 +726,8 @@ async fn planned(h: &UnitHandle, setup: &Setup, defaults_dir: &Path) -> Result<P
             Err(e) => return Err(format!("Learning the unit's defaults failed: {e}")),
         }
     };
-    let plan = sync::plan(setup, h.model(), d.as_ref());
+    let mut plan = sync::plan(setup, h.model(), d.as_ref());
+    plan.writes.retain(|w| !is_session_path(&w.path));
     let blocking: Vec<String> = plan
         .issues
         .iter()
@@ -638,6 +741,21 @@ async fn planned(h: &UnitHandle, setup: &Setup, defaults_dir: &Path) -> Result<P
         ));
     }
     Ok(plan)
+}
+
+/// Whether the unit's current state holds everything a slot keeps of
+/// `setup` (right after a recall: the slot holds the file).
+pub async fn slot_matches(
+    h: &UnitHandle,
+    setup: &Setup,
+    defaults_dir: &Path,
+) -> Result<bool, String> {
+    let mut plan = planned(h, setup, defaults_dir).await?;
+    slot_writes(&mut plan.writes);
+    sync::verify(h, &plan.writes, true)
+        .await
+        .map(|v| v.ok())
+        .map_err(|e| format!("Reading the unit failed: {e}"))
 }
 
 /// Send (temporary): write the file to the unit's live state, re-read and
@@ -704,10 +822,40 @@ pub async fn save_to_slot(
         return Err("A preset needs a name. Nothing was sent.".into());
     }
     let plan = planned(&h, &setup, &defaults_dir).await?;
-    sync::apply_store_verify(&h, &plan.writes, slot, Some(&name))
-        .await
-        .map_err(|e| format!("Save to preset {slot} failed: {e}"))
+    // The slot the unit played before: a store that does not verify must
+    // not leave the unit on whatever the failed slot recalls (it can be the
+    // unit's empty preset: no crossover).
+    let prev = h
+        .state()
+        .int(&dspctl_client::session::PRESET_NUMBER)
+        .filter(|n| (1..=i64::from(h.model().presets)).contains(n))
+        .map(|n| n as u8);
+    let mut last = None;
+    for _ in 0..STORE_ATTEMPTS {
+        let mut stored = plan.writes.clone();
+        slot_writes(&mut stored);
+        let r = sync::apply_store_verify_with(&h, &plan.writes, &stored, slot, Some(&name))
+            .await
+            .map_err(|e| format!("Save to preset {slot} failed: {e}"));
+        match r {
+            Ok(rep) if rep.ok() => {
+                // Values the slot does not keep (off bands) back to the file's.
+                let _ = sync::apply(&h, &plan.writes).await;
+                return Ok(rep);
+            }
+            other => last = Some(other),
+        }
+    }
+    if let Some(p) = prev.filter(|p| *p != slot) {
+        let _ = h.recall_preset(p).await;
+    }
+    // Back to the preset's values live (the caller re-applies the session).
+    let _ = sync::apply(&h, &plan.writes).await;
+    last.unwrap_or_else(|| Err(format!("Save to preset {slot} failed.")))
 }
+
+/// Store attempts before Save gives up and returns to the previous preset.
+const STORE_ATTEMPTS: usize = 3;
 
 /// Set the unit's power-up preset (slot, or `sync::STARTUP_LAST`).
 pub async fn set_startup(h: UnitHandle, slot: i64, read_only: bool) -> Result<i64, String> {
@@ -736,6 +884,21 @@ mod tests {
         }
         d.values.retain(|p, _| !p.starts_with("unit."));
         d
+    }
+
+    #[test]
+    fn save_keeps_comments_and_drops_session_values() {
+        let old = "# header\n[meta]\nname = \"A\" # trailing\nslot = 7\n\n# outputs\n[out1]\ngain = -3.0 # why\nalign_delay = 15.0\n";
+        let new = "[meta]\nname = \"A\"\nslot = 7\n\n[out1]\ngain = -6.0\n\n[out2]\ngain = 1.0\n";
+        let m = merge_toml(old, new).unwrap();
+        assert!(m.contains("# header"), "{m}");
+        assert!(m.contains("# trailing"), "{m}");
+        assert!(m.contains("# outputs"), "{m}");
+        assert!(m.contains("gain = -6.0 # why"), "{m}");
+        assert!(!m.contains("align_delay"), "{m}");
+        assert!(m.contains("[out2]"), "{m}");
+        let d = draft("[meta]\nmodel = \"1_10_51\"\n[out2]\nalign_delay = 15.0\ngain = 1.0\n");
+        assert!(!d.to_toml().contains("align_delay ="), "{}", d.to_toml());
     }
 
     fn draft(text: &str) -> Draft {

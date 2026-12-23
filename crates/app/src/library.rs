@@ -135,7 +135,7 @@ impl Ledger {
 /// value, the name, the slot and the mode do.
 pub fn content_hash(setup: &Setup, model: &Model) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in setup.to_toml(model).bytes() {
+    for b in preset::without_session(setup).to_toml(model).bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
@@ -678,7 +678,8 @@ pub async fn verify_slot(
         restore_slot(&h, prev).await;
         return Err("This unit's defaults are not learned; cannot verify a complete file.".into());
     }
-    let plan = sync::plan(&setup, file_model, d.as_ref());
+    let mut plan = sync::plan(&setup, file_model, d.as_ref());
+    preset::slot_writes(&mut plan.writes);
     let v = sync::verify(&h, &plan.writes, true)
         .await
         .map_err(|e| format!("Verifying preset {slot} failed: {e}"));

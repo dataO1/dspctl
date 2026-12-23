@@ -263,6 +263,8 @@ pub struct App {
     /// The open preset is being written to the unit's live state (edits
     /// wait until it is there).
     going_live: bool,
+    /// The unit's alignment may differ from the session's: re-apply it.
+    align_due: bool,
     /// Active solo: the channel and the mutes to restore.
     solo: Option<(u8, Vec<(Key, Value)>)>,
 }
@@ -388,6 +390,7 @@ impl App {
             adopt_slot: None,
             pulled_slot: None,
             going_live: false,
+            align_due: false,
             solo: None,
         };
         let app = Rc::new(RefCell::new(app));
@@ -841,6 +844,10 @@ impl App {
 
     pub fn tick(&mut self) {
         self.flush_held();
+        if self.align_due && !self.syncing {
+            self.align_due = false;
+            self.apply_align();
+        }
         let ib = {
             let mut g = lock(&self.inbox);
             let sess = g.sess;
@@ -854,6 +861,10 @@ impl App {
         };
         if !ib.values.is_empty() {
             let file = self.file_target();
+            let align_changed = ib.values.iter().any(|(k, v)| self.align_differs(k, v));
+            if align_changed {
+                self.align_due = true;
+            }
             for (k, v) in ib.values {
                 if file {
                     self.unit_values.insert(k, v);
@@ -877,6 +888,7 @@ impl App {
             self.toast(msg.join("\n"), err);
         }
         if ib.synced {
+            self.align_due = true;
             self.on_full_read();
             if self.syncing {
                 self.toast("All settings read from the unit.", false);
@@ -1074,6 +1086,11 @@ impl App {
             invert: self.pv(Self::ck(&model::INVERT, ch, 0), Some("Polarity")),
             link,
             solo: self.solo_pv(ch),
+            align: if out {
+                self.pv(Self::ck(&model::ALIGN_DELAY, ch, 0), Some("Alignment"))
+            } else {
+                PV::default()
+            },
             has_source: !out,
             has_link,
             note: ss(&note),
@@ -2020,6 +2037,7 @@ impl App {
         match r {
             Ok(()) => {
                 self.mirror_to_draft(key, &value);
+                self.remember_align(key, &value);
                 self.values.insert(key, value.clone());
                 if linked
                     && key.struct_id != StructId::MUTE
@@ -4416,6 +4434,7 @@ impl App {
     }
 
     fn on_stored(&mut self, r: Result<dspctl_client::sync::StoreReport, String>) {
+        self.align_due = true;
         self.ui(|u| u.set_library_busy(false));
         self.refresh_library_files();
         match r {
@@ -5527,6 +5546,81 @@ impl App {
         }
     }
 
+    fn align_key(&self, out: u8) -> Key {
+        Self::ck(&model::ALIGN_DELAY, OUTPUT_BASE + out, 0)
+    }
+
+    /// Output index of an alignment key.
+    fn align_out(k: &Key) -> Option<usize> {
+        (k.struct_id == model::ALIGN_DELAY.struct_id
+            && k.member_id == model::ALIGN_DELAY.member_id
+            && k.channel >= OUTPUT_BASE)
+            .then(|| usize::from(k.channel - OUTPUT_BASE))
+    }
+
+    /// The unit reports an alignment other than the session's.
+    fn align_differs(&self, k: &Key, v: &Value) -> bool {
+        match (Self::align_out(k), &self.unit_cfg.align) {
+            (Some(i), Some(a)) => a.get(i).is_some_and(|want| v.as_int() != Some(*want)),
+            _ => false,
+        }
+    }
+
+    /// A confirmed alignment edit becomes the session's alignment.
+    fn remember_align(&mut self, k: Key, v: &Value) {
+        let (Some(i), Some(raw)) = (Self::align_out(&k), v.as_int()) else {
+            return;
+        };
+        let n = usize::from(self.model().outputs);
+        let mut a = self.unit_cfg.align.clone().unwrap_or_else(|| {
+            (0..n as u8)
+                .map(|o| self.unit_vals().get(&self.align_key(o)).and_then(Value::as_int).unwrap_or(0))
+                .collect()
+        });
+        a.resize(n.max(i + 1), 0);
+        a[i] = raw;
+        self.unit_cfg.align = Some(a);
+        self.save_unit_cfg();
+    }
+
+    /// Speaker alignment is per session (where the speakers stand), not per
+    /// preset: write the remembered alignment to the unit wherever a recall,
+    /// a preset send or a reconnect changed it. Without a remembered one,
+    /// the unit's current alignment becomes the session's.
+    fn apply_align(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        if !self.live() || self.effective_read_only() {
+            return;
+        }
+        let n = self.model().outputs;
+        let unit: Vec<Option<i64>> = (0..n)
+            .map(|o| self.unit_vals().get(&self.align_key(o)).and_then(Value::as_int))
+            .collect();
+        let Some(want) = self.unit_cfg.align.clone() else {
+            if unit.iter().all(Option::is_some) {
+                self.unit_cfg.align = Some(unit.into_iter().flatten().collect());
+                self.save_unit_cfg();
+            }
+            return;
+        };
+        for o in 0..n {
+            let (Some(w), Some(cur)) = (want.get(usize::from(o)).copied(), unit[usize::from(o)]) else {
+                continue;
+            };
+            if w != cur {
+                let k = self.align_key(o);
+                if h.set(k, Value::Int(w)).is_ok() {
+                    if self.file_target() {
+                        self.unit_values.insert(k, Value::Int(w));
+                    } else {
+                        self.values.insert(k, Value::Int(w));
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     /// While connected the unit plays what the editor shows: write the open
     /// preset's differences to the unit's live state (not stored), then edit
     /// the unit live (mirrored into the preset; the file changes on Save).
@@ -5554,15 +5648,14 @@ impl App {
                 if backup {
                     library::backup_live(&h, &backups).await?;
                 }
-                let r = preset::send(h.clone(), setup.clone(), model, defaults::cache_dir(), ro).await?;
+                // Right after a recall: does the slot hold the file?
                 if let Some(n) = recalled
                     && has_file
-                    && r.0.changed == 0
-                    && r.1.ok()
+                    && preset::slot_matches(&h, &setup, &defaults::cache_dir()).await == Ok(true)
                 {
                     library::record_verified(&h, &setup, model, fname, n, &library::ledger_path());
                 }
-                Ok(r)
+                preset::send(h.clone(), setup.clone(), model, defaults::cache_dir(), ro).await
             },
             |r| {
                 with_app(|a| {
@@ -5584,6 +5677,7 @@ impl App {
         >,
     ) {
         self.going_live = false;
+        self.align_due = true;
         match r {
             Ok((ap, v)) => {
                 if self.draft.is_some() && self.handle.is_some() {

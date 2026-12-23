@@ -1244,6 +1244,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
 ]

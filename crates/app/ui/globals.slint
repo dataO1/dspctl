@@ -67,6 +67,8 @@ export struct Strip {
     invert: PV,
     link: PV,
     solo: PV,
+    // Outputs: speaker alignment (per session, not per preset).
+    align: PV,
     has-source: bool,
     has-link: bool,
     // Non-empty: this input is unused because its partner sums both jacks.

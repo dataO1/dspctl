@@ -340,12 +340,24 @@ pub async fn apply_store_verify(
     slot: u8,
     name: Option<&str>,
 ) -> Result<StoreReport> {
+    apply_store_verify_with(h, writes, writes, slot, name).await
+}
+
+/// [`apply_store_verify`] that checks only `stored` after the recall (the
+/// values a slot keeps; `writes` may hold more, e.g. session values).
+pub async fn apply_store_verify_with(
+    h: &UnitHandle,
+    writes: &[Write],
+    stored: &[Write],
+    slot: u8,
+    name: Option<&str>,
+) -> Result<StoreReport> {
     let apply = apply(h, writes).await?;
     h.store_preset(slot, name).await?;
     read_keys(h, &[slot_name_key(slot)]).await?;
     h.recall_preset(slot).await?;
     tokio::time::sleep(RECALL_SETTLE).await;
-    let verify = verify(h, writes, true).await?;
+    let verify = verify(h, stored, true).await?;
     Ok(StoreReport {
         slot,
         apply,
