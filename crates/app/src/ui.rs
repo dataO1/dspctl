@@ -4465,9 +4465,12 @@ impl App {
                     ));
                 }
                 self.pulled_slot = None;
-                if rep.ok() && self.queued.is_some() {
+                if rep.ok() {
+                    // Success needs no dialog: the slot status says it.
                     self.toast(format!("Saved and stored to preset {} (verified).", rep.slot), false);
-                    self.run_queued();
+                    if self.queued.is_some() {
+                        self.run_queued();
+                    }
                 } else {
                     self.queued = None;
                     self.confirm(
