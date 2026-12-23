@@ -29,6 +29,8 @@ pub const STARTUP_LAST: i64 = 252;
 /// Time the unit gets to rebuild its DSP state after a recall before the
 /// verification read (the same settle as learning defaults).
 const RECALL_SETTLE: Duration = Duration::from_secs(1);
+/// Time the unit needs after a store command before a recall sees it.
+const STORE_SETTLE: Duration = Duration::from_secs(3);
 
 /// Writes that make a unit match a setup.
 #[derive(Debug, Clone, Default)]
@@ -354,6 +356,9 @@ pub async fn apply_store_verify_with(
 ) -> Result<StoreReport> {
     let apply = apply(h, writes).await?;
     h.store_preset(slot, name).await?;
+    // The unit echoes the store command before the flash write is done; a
+    // recall right away loads the slot's old content.
+    tokio::time::sleep(STORE_SETTLE).await;
     read_keys(h, &[slot_name_key(slot)]).await?;
     h.recall_preset(slot).await?;
     tokio::time::sleep(RECALL_SETTLE).await;

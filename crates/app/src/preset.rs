@@ -88,24 +88,9 @@ pub fn is_session_path(path: &str) -> bool {
     path.ends_with(".align_delay")
 }
 
-/// Keep only what a preset slot holds: no session values, and no settings
-/// of a switched-off PEQ band (the unit does not store them: after a
-/// recall such a band is back at the empty preset's values).
+/// Keep only what a preset slot holds: no session values (alignment).
 pub fn slot_writes(writes: &mut Vec<setup::Write>) {
-    let off: std::collections::HashSet<String> = writes
-        .iter()
-        .filter(|w| w.path.contains(".peq.") && w.path.ends_with(".on") && w.value == Value::Int(0))
-        .map(|w| w.path.trim_end_matches(".on").to_string())
-        .collect();
-    writes.retain(|w| {
-        if is_session_path(&w.path) {
-            return false;
-        }
-        match w.path.rsplit_once('.') {
-            Some((band, leaf)) if off.contains(band) => !matches!(leaf, "type" | "freq" | "q" | "gain"),
-            _ => true,
-        }
-    });
+    writes.retain(|w| !is_session_path(&w.path));
 }
 
 /// `setup` without its session values.
@@ -159,8 +144,16 @@ fn merge_table(dst: &mut toml_edit::Table, src: &toml_edit::Table) {
         match (dst.get_mut(k), sv) {
             (Some(Item::Table(dt)), Item::Table(st)) => merge_table(dt, st),
             (Some(Item::Value(dv)), Item::Value(nv)) => {
-                let same = dv.clone().decorated("", "").to_string()
-                    == nv.clone().decorated("", "").to_string();
+                let num = |v: &toml_edit::Value| match v {
+                    toml_edit::Value::Integer(i) => Some(*i.value() as f64),
+                    toml_edit::Value::Float(f) => Some(*f.value()),
+                    _ => None,
+                };
+                // 149 and 149.0 are the same value: keep the file's spelling.
+                let same = match (num(dv), num(nv)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => dv.clone().decorated("", "").to_string() == nv.clone().decorated("", "").to_string(),
+                };
                 if !same {
                     let decor = dv.decor().clone();
                     *dv = nv.clone();
@@ -897,6 +890,8 @@ mod tests {
         assert!(m.contains("gain = -6.0 # why"), "{m}");
         assert!(!m.contains("align_delay"), "{m}");
         assert!(m.contains("[out2]"), "{m}");
+        let m = merge_toml("[a]\nf = 149 # keep\n", "[a]\nf = 149.0\n").unwrap();
+        assert_eq!(m, "[a]\nf = 149 # keep\n");
         let d = draft("[meta]\nmodel = \"1_10_51\"\n[out2]\nalign_delay = 15.0\ngain = 1.0\n");
         assert!(!d.to_toml().contains("align_delay ="), "{}", d.to_toml());
     }
