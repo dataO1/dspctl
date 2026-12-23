@@ -108,7 +108,11 @@ fn strip_session_toml(text: &str) -> String {
     fn strip(t: &mut toml_edit::Table, prefix: &str) {
         let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
         for k in keys {
-            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
             if is_session_path(&path) {
                 t.remove(&k);
             } else if let Some(sub) = t.get_mut(&k).and_then(|i| i.as_table_mut()) {
@@ -152,7 +156,10 @@ fn merge_table(dst: &mut toml_edit::Table, src: &toml_edit::Table) {
                 // 149 and 149.0 are the same value: keep the file's spelling.
                 let same = match (num(dv), num(nv)) {
                     (Some(a), Some(b)) => a == b,
-                    _ => dv.clone().decorated("", "").to_string() == nv.clone().decorated("", "").to_string(),
+                    _ => {
+                        dv.clone().decorated("", "").to_string()
+                            == nv.clone().decorated("", "").to_string()
+                    }
                 };
                 if !same {
                     let decor = dv.decor().clone();
@@ -777,7 +784,11 @@ pub fn merge3(
     let mut conflicts = Vec::new();
     let mut from_amp = Vec::new();
     let mut local_only = false;
-    let keys: Vec<(Key, String)> = out.paths.iter().map(|(k, (p, _))| (*k, p.clone())).collect();
+    let keys: Vec<(Key, String)> = out
+        .paths
+        .iter()
+        .map(|(k, (p, _))| (*k, p.clone()))
+        .collect();
     for (k, path) in keys {
         // The unit derives comp.* from the limiter: never a change of its own.
         if sync::is_derived(&path) {
@@ -837,7 +848,8 @@ pub struct Merged {
 pub fn from_unit(h: &UnitHandle, name: Option<String>, slot: Option<u8>) -> Setup {
     let st = h.state();
     let mut s = Setup::from_values(h.model(), &st.values, name);
-    s.values.retain(|p, _| !p.starts_with("unit.") && !is_session_path(p));
+    s.values
+        .retain(|p, _| !p.starts_with("unit.") && !is_session_path(p));
     s.slot = slot;
     s
 }
@@ -1023,12 +1035,26 @@ mod tests {
 
     #[test]
     fn merge3_takes_each_side_and_lets_the_amp_win_conflicts() {
-        let base = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -3.0\n");
-        let local = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -1.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -5.0\n");
-        let amp = draft("[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -2.0\n[out3]\nlink = false\ngain = -6.0\n");
-        let m = merge3(&SBD44_D4, &learned(), Some(&base.setup), &local.setup, &amp.setup);
+        let base = draft(
+            "[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -3.0\n",
+        );
+        let local = draft(
+            "[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -1.0\n[out2]\ngain = -3.0\n[out3]\nlink = false\ngain = -5.0\n",
+        );
+        let amp = draft(
+            "[meta]\nmodel = \"1_10_51\"\n[out1]\nlink = false\ngain = -3.0\n[out2]\ngain = -2.0\n[out3]\nlink = false\ngain = -6.0\n",
+        );
+        let m = merge3(
+            &SBD44_D4,
+            &learned(),
+            Some(&base.setup),
+            &local.setup,
+            &amp.setup,
+        );
         let v = draft(&m.setup.to_toml(&SBD44_D4));
-        let g = |ch: u8| v.values()[&Key::new(StructId::GAIN, MemberId::GAIN, OUTPUT_BASE + ch, 0)].clone();
+        let g = |ch: u8| {
+            v.values()[&Key::new(StructId::GAIN, MemberId::GAIN, OUTPUT_BASE + ch, 0)].clone()
+        };
         assert_eq!(g(0), Value::Int(-100), "local only");
         assert_eq!(g(1), Value::Int(-200), "amp only");
         assert_eq!(g(2), Value::Int(-600), "both: amp wins");
@@ -1096,7 +1122,10 @@ mod tests {
         let mut d = draft(&tilt());
         assert!(d.changes(10).is_empty());
         d.edit(gain(OUTPUT_BASE), Value::Int(-600)).unwrap();
-        assert_eq!(d.changes(10), vec!["out1.gain: -3.00 dB -> -6.00 dB".to_string()]);
+        assert_eq!(
+            d.changes(10),
+            vec!["out1.gain: -3.00 dB -> -6.00 dB".to_string()]
+        );
         let dir = temp_dir("changes");
         d.save_to(&dir.join("tilt.toml")).unwrap();
         assert!(d.changes(10).is_empty(), "saving resets the base");

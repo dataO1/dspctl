@@ -4781,7 +4781,8 @@ impl App {
             // A preset open from before (offline edits included): the unit
             // plays what the editor shows.
             self.go_live(true, None);
-        } else if self.library_on_sync && self.draft.is_none()
+        } else if self.library_on_sync
+            && self.draft.is_none()
             && let Some(n) = self.current_slot()
             && !Self::slot_empty(&self.preset_slot_name(n))
         {
@@ -4801,7 +4802,9 @@ impl App {
     /// After a file save: store it into its slot when a unit is connected.
     /// Returns whether a store to the slot was started.
     fn after_save(&mut self, path: &std::path::Path) -> bool {
-        let Some(d) = self.draft.as_ref() else { return false };
+        let Some(d) = self.draft.as_ref() else {
+            return false;
+        };
         let fname = d.file_name();
         let Some(slot) = d.setup.slot else {
             self.toast(
@@ -4845,13 +4848,18 @@ impl App {
             }
             Some((_, SlotStatus::Duplicate, _)) => {
                 self.toast(
-                    format!("Saved {fname}. Another file also claims slot {slot}: nothing was stored."),
+                    format!(
+                        "Saved {fname}. Another file also claims slot {slot}: nothing was stored."
+                    ),
                     true,
                 );
                 false
             }
             Some((_, SlotStatus::InSync, _)) => {
-                self.toast(format!("Saved {fname}. Slot {slot} already holds it."), false);
+                self.toast(
+                    format!("Saved {fname}. Slot {slot} already holds it."),
+                    false,
+                );
                 false
             }
             Some((_, SlotStatus::Unknown, Some(name)))
@@ -5264,11 +5272,7 @@ impl App {
                 let file_name = row
                     .filter(|r| r.files.len() == 1)
                     .and_then(|r| self.library_files.get(r.files[0]))
-                    .and_then(|f| {
-                        f.setup
-                            .as_ref()
-                            .map(|s| library::preset_name(s, &f.name))
-                    });
+                    .and_then(|f| f.setup.as_ref().map(|s| library::preset_name(s, &f.name)));
                 let name = file_name
                     .or_else(|| row.and_then(|r| r.unit_name.clone()))
                     .unwrap_or_else(|| "—".into());
@@ -5396,19 +5400,24 @@ impl App {
         }
         let (_, rows) = self.library_rows();
         let row = rows.into_iter().find(|r| r.slot == n);
-        if row.as_ref().is_some_and(|r| r.status == SlotStatus::Factory) {
+        if row
+            .as_ref()
+            .is_some_and(|r| r.status == SlotStatus::Factory)
+        {
             self.toast(format!("Preset {n} is a read-only factory slot."), true);
             return;
         }
         let used = row.as_ref().and_then(|r| {
-            r.unit_name.clone().or_else(|| {
-                r.files.first().map(|i| self.library_files[*i].name.clone())
-            })
+            r.unit_name
+                .clone()
+                .or_else(|| r.files.first().map(|i| self.library_files[*i].name.clone()))
         });
         match used {
             Some(name) => self.confirm(
                 &format!("Overwrite preset {n} \"{name}\"?"),
-                &format!("Slot {n} is used. Copying replaces it with this preset (file and unit slot)."),
+                &format!(
+                    "Slot {n} is used. Copying replaces it with this preset (file and unit slot)."
+                ),
                 "Overwrite",
                 true,
                 move |a| a.do_copy(n),
@@ -5418,7 +5427,9 @@ impl App {
     }
 
     fn do_copy(&mut self, n: u8) {
-        let Some(src) = self.draft.as_ref() else { return };
+        let Some(src) = self.draft.as_ref() else {
+            return;
+        };
         let name = preset::clean_name(&format!("{} copy", src.preset_name()));
         let mut c = src.clone();
         // A file that already claims the slot is replaced, so the slot
@@ -5426,8 +5437,8 @@ impl App {
         let existing = self
             .library_file_for(n)
             .and_then(|(_, f)| f.map(|f| f.path));
-        let path = existing
-            .unwrap_or_else(|| library::new_file_path(&self.cfg.preset_dir(), n, &name));
+        let path =
+            existing.unwrap_or_else(|| library::new_file_path(&self.cfg.preset_dir(), n, &name));
         c.path = None;
         c.set_slot_name(Some(n), Some(name));
         self.stop_solo(true);
@@ -5453,10 +5464,7 @@ impl App {
             .slot
             .map(|n| format!(" (slot {n})"))
             .unwrap_or_default();
-        let text = format!(
-            "Changes since the last save:\n• {}",
-            lines.join("\n• ")
-        );
+        let text = format!("Changes since the last save:\n• {}", lines.join("\n• "));
         self.pending = Some(Box::new(then));
         self.ui(|u| {
             u.set_confirm_title(ss(format!("Save \"{name}\"{slot}?")));
@@ -5503,7 +5511,10 @@ impl App {
             .filter(|r| r.files.len() == 1)
             .and_then(|r| self.library_files.get(r.files[0]))
             .map(|f| f.path.clone());
-        if row.as_ref().is_some_and(|r| r.status == SlotStatus::Duplicate) {
+        if row
+            .as_ref()
+            .is_some_and(|r| r.status == SlotStatus::Duplicate)
+        {
             self.toast(
                 format!("Two files claim slot {n}; fix one of them in the preset folder."),
                 true,
@@ -5567,7 +5578,13 @@ impl App {
                 }
                 self.go_live(false, None);
             }
-            Err(e) => self.confirm("Cannot start a preset", &e.to_string(), "Close", false, |_| {}),
+            Err(e) => self.confirm(
+                "Cannot start a preset",
+                &e.to_string(),
+                "Close",
+                false,
+                |_| {},
+            ),
         }
     }
 
@@ -5609,9 +5626,7 @@ impl App {
                         }
                         if !m.local_only {
                             // The unit plays exactly the file.
-                            if recalled
-                                && let Some(h) = self.handle.clone()
-                            {
+                            if recalled && let Some(h) = self.handle.clone() {
                                 library::record_verified(
                                     &h,
                                     &d.setup,
@@ -5642,7 +5657,9 @@ impl App {
             }
             return;
         }
-        let Some(h) = self.handle.as_ref() else { return };
+        let Some(h) = self.handle.as_ref() else {
+            return;
+        };
         let model = h.model();
         match Draft::new_from_defaults(model, &defaults::cache_dir()) {
             Ok(mut d) => {
@@ -5691,7 +5708,12 @@ impl App {
         let n = usize::from(self.model().outputs);
         let mut a = self.unit_cfg.align.clone().unwrap_or_else(|| {
             (0..n as u8)
-                .map(|o| self.unit_vals().get(&self.align_key(o)).and_then(Value::as_int).unwrap_or(0))
+                .map(|o| {
+                    self.unit_vals()
+                        .get(&self.align_key(o))
+                        .and_then(Value::as_int)
+                        .unwrap_or(0)
+                })
                 .collect()
         });
         a.resize(n.max(i + 1), 0);
@@ -5711,7 +5733,11 @@ impl App {
         }
         let n = self.model().outputs;
         let unit: Vec<Option<i64>> = (0..n)
-            .map(|o| self.unit_vals().get(&self.align_key(o)).and_then(Value::as_int))
+            .map(|o| {
+                self.unit_vals()
+                    .get(&self.align_key(o))
+                    .and_then(Value::as_int)
+            })
             .collect();
         let Some(want) = self.unit_cfg.align.clone() else {
             if unit.iter().all(Option::is_some) {
@@ -5721,7 +5747,8 @@ impl App {
             return;
         };
         for o in 0..n {
-            let (Some(w), Some(cur)) = (want.get(usize::from(o)).copied(), unit[usize::from(o)]) else {
+            let (Some(w), Some(cur)) = (want.get(usize::from(o)).copied(), unit[usize::from(o)])
+            else {
                 continue;
             };
             if w != cur {
@@ -5739,18 +5766,32 @@ impl App {
     }
 
     /// Merge the file `d` (slot `n`) with what the unit plays now.
-    fn merge_with_unit(&self, d: &Draft, n: u8, status: Option<SlotStatus>) -> Option<preset::Merged> {
+    fn merge_with_unit(
+        &self,
+        d: &Draft,
+        n: u8,
+        status: Option<SlotStatus>,
+    ) -> Option<preset::Merged> {
         let h = self.handle.as_ref()?;
         let (_, defaults) = defaults::cached_offline(&defaults::cache_dir(), d.model)?;
-        let vals: std::collections::BTreeMap<Key, Value> =
-            self.unit_vals().iter().map(|(k, v)| (*k, v.clone())).collect();
+        let vals: std::collections::BTreeMap<Key, Value> = self
+            .unit_vals()
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
         let mut amp = dspctl_proto::setup::Setup::from_values(d.model, &vals, d.setup.name.clone());
         amp.values
             .retain(|p, _| !p.starts_with("unit.") && !preset::is_session_path(p));
         // No base yet: an in-sync file is unchanged since its last sync.
         let base = library::load_base(&library::ledger_path(), &h.announcement().mac, n)
             .or_else(|| (status == Some(SlotStatus::InSync)).then(|| d.setup.clone()));
-        Some(preset::merge3(d.model, &defaults, base.as_ref(), &d.setup, &amp))
+        Some(preset::merge3(
+            d.model,
+            &defaults,
+            base.as_ref(),
+            &d.setup,
+            &amp,
+        ))
     }
 
     /// Presets changed on this device since their last sync (and new ones):
@@ -5789,7 +5830,9 @@ impl App {
     /// First contact: store this device's changed presets (standby while it
     /// runs), then open the active slot. Returns whether a sync started.
     fn start_connect_sync(&mut self) -> bool {
-        let Some(h) = self.handle.clone() else { return false };
+        let Some(h) = self.handle.clone() else {
+            return false;
+        };
         if self.effective_read_only() {
             return false;
         }
@@ -5872,7 +5915,10 @@ impl App {
                 let ok = done.iter().filter(|d| d.result.is_ok()).count();
                 let mut msg = format!("{ok} of {} preset(s) synced to the amp.", done.len());
                 if !merged.is_empty() {
-                    msg.push_str(&format!(" Amp changes merged into the files of preset(s) {}.", merged.join(", ")));
+                    msg.push_str(&format!(
+                        " Amp changes merged into the files of preset(s) {}.",
+                        merged.join(", ")
+                    ));
                 }
                 for b in &bad {
                     msg.push_str(&format!("\n• {b}"));
@@ -5959,7 +6005,10 @@ impl App {
                     self.toast(msg, true);
                 } else if ap.changed > 0 {
                     self.toast(
-                        format!("{} value(s) sent to the unit (live, not stored).", ap.changed),
+                        format!(
+                            "{} value(s) sent to the unit (live, not stored).",
+                            ap.changed
+                        ),
                         false,
                     );
                 }
@@ -5998,10 +6047,7 @@ impl App {
     fn save_current(&mut self) {
         if self.draft.is_none() {
             self.queued = None;
-            self.toast(
-                "Nothing to save: choose a slot first.",
-                true,
-            );
+            self.toast("Nothing to save: choose a slot first.", true);
             return;
         }
         let Some(d) = self.draft.as_ref() else { return };
@@ -6019,7 +6065,9 @@ impl App {
                 u.set_entry_id(ID_NAME_NEW);
                 u.set_entry_title(ss("Preset name"));
                 u.set_entry_initial(ss(&name));
-                u.set_entry_hint(ss("Stored on the unit under this name (up to 15 characters)."));
+                u.set_entry_hint(ss(
+                    "Stored on the unit under this name (up to 15 characters).",
+                ));
                 u.set_entry_password(false);
                 u.set_entry_open(true);
             });
@@ -6049,7 +6097,9 @@ impl App {
     // ---- solo ---------------------------------------------------------------
 
     fn solo_pv(&self, ch: u8) -> PV {
-        let on = self.solo.as_ref().is_some_and(|(c, _)| *c == ch || (*c ^ 1 == ch && self.int(&Self::link_key(*c & !1)) == Some(1)));
+        let on = self.solo.as_ref().is_some_and(|(c, _)| {
+            *c == ch || (*c ^ 1 == ch && self.int(&Self::link_key(*c & !1)) == Some(1))
+        });
         PV {
             id: ID_SOLO_BASE - i32::from(ch),
             label: ss("Solo"),
@@ -6095,7 +6145,9 @@ impl App {
         for c in self.same_kind(ch) {
             let keep = c == ch || (linked && c == ch ^ 1);
             let k = Self::ck(&model::MUTE, c, 0);
-            let Some(cur) = self.values.get(&k).cloned() else { continue };
+            let Some(cur) = self.values.get(&k).cloned() else {
+                continue;
+            };
             let want = Value::Int(i64::from(!keep));
             if cur != want && h.set(k, want.clone()).is_ok() {
                 saved.push((k, cur));
@@ -6109,7 +6161,9 @@ impl App {
     /// End solo; `restore`: write the mutes back (false: the unit's state was
     /// replaced anyway, e.g. by a recall).
     fn stop_solo(&mut self, restore: bool) {
-        let Some((_, saved)) = self.solo.take() else { return };
+        let Some((_, saved)) = self.solo.take() else {
+            return;
+        };
         if !restore {
             return;
         }
@@ -6133,7 +6187,6 @@ impl App {
         self.meters_new = true;
     }
 }
-
 
 #[cfg(test)]
 mod tests {

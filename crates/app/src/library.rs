@@ -86,7 +86,9 @@ pub fn ledger_path() -> PathBuf {
 /// to the ledger: `bases/<mac>/<slot>.toml`.
 fn base_path(ledger: &Path, mac: &str, slot: u8) -> PathBuf {
     let dir = ledger.parent().map(Path::to_path_buf).unwrap_or_default();
-    dir.join("bases").join(mac.replace(':', "-")).join(format!("{slot}.toml"))
+    dir.join("bases")
+        .join(mac.replace(':', "-"))
+        .join(format!("{slot}.toml"))
 }
 
 pub fn save_base(ledger: &Path, mac: &str, slot: u8, setup: &Setup, model: &Model) {
@@ -694,7 +696,11 @@ pub async fn sync_slots(
             if rep.ok() {
                 Ok(())
             } else {
-                Err(format!("Preset {} stored but not verified: {}", j.slot, rep.verify.summary()))
+                Err(format!(
+                    "Preset {} stored but not verified: {}",
+                    j.slot,
+                    rep.verify.summary()
+                ))
             }
         });
         done.push(SyncDone {
