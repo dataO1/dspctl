@@ -61,6 +61,8 @@ pub const MAX_GETS_PER_REQUEST: usize = 16;
 const RECONNECT_SETTLE: Duration = Duration::from_secs(1);
 /// Attempts for the initial connect (see `connect`).
 const CONNECT_ATTEMPTS: u32 = 3;
+/// Time the unit needs after a load command before reads see the preset.
+const LOAD_SETTLE: Duration = Duration::from_millis(1000);
 const NACK_DELAY: Duration = Duration::from_millis(50);
 /// Vendor refresh of HW status flags, mutes and current user while idle.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -411,6 +413,10 @@ impl UnitHandle {
         }
         self.select_preset(n).await?;
         self.command(command::LOAD_PRESET).await?;
+        // The unit echoes the load command before the preset is loaded: a
+        // read right away returns the previous preset's values (seen on a
+        // real SBD44: PEQs stayed on the old preset after a switch).
+        sleep(LOAD_SETTLE).await;
         self.send(Cmd::ClearDsp)?;
         self.read_all(false);
         Ok(())
