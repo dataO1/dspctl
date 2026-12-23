@@ -20,7 +20,7 @@ jobs:
     # Manual only (macOS minutes): `gh workflow run ci.yml`. Version tags (v*)
     # build the IPA in release.yml.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
