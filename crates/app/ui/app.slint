@@ -2,7 +2,7 @@ import { Theme, Api, Ui } from "globals.slint";
 import { Btn, Badge, Placeholder, EntryDialog, PickDialog, ConfirmDialog, StoreDialog, SyncDialog } from "widgets.slint";
 import { PresetSection, PresetDrawer, LibraryDialog } from "preset_section.slint";
 import { DevicesPage } from "devices.slint";
-import { OverviewPage } from "overview.slint";
+import { OverviewPage, CurvePickDialog } from "overview.slint";
 import { ChannelPage } from "channel.slint";
 import { SettingsPage } from "settings.slint";
 
@@ -238,5 +238,6 @@ export component AppWindow inherits Window {
     if Ui.entry-open: EntryDialog { }
     if Ui.store-open: StoreDialog { }
     if Ui.pick-open: PickDialog { }
+    if Ui.curve-picker-open: CurvePickDialog { }
     if Ui.confirm-open: ConfirmDialog { }
 }

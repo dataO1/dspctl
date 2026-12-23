@@ -1,6 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
-import { Theme, Api, Ui, Strip, MeterV, MixRow, PV } from "globals.slint";
-import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader, VMeter, NumberField } from "widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme, Api, Ui, Strip, MeterV, MixRow, PV, CurveItem } from "globals.slint";
+import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader, VMeter, NumberField, Backdrop } from "widgets.slint";
 
 // ---- console strips -----------------------------------------------------------
 
@@ -340,6 +340,193 @@ component RoutingCard inherits Card {
     }
 }
 
+
+// A small curve preview: 0 dB line, lines at the highest and the lowest
+// point with their values.
+component CurvePreview inherits Rectangle {
+    in property <CurveItem> c;
+    width: 220px;
+    height: 56px;
+    background: Theme.field;
+    border-radius: 4px;
+    clip: true;
+    Rectangle {
+        y: root.c.zero-y * 1px;
+        height: 1px;
+        background: Theme.dim.with-alpha(0.6);
+    }
+    Rectangle {
+        y: root.c.max-y * 1px;
+        height: 1px;
+        background: Theme.warn.with-alpha(0.5);
+    }
+    Rectangle {
+        y: root.c.min-y * 1px;
+        height: 1px;
+        background: Theme.accent.with-alpha(0.5);
+    }
+    Path {
+        width: 220px;
+        height: 56px;
+        viewbox-width: 220;
+        viewbox-height: 56;
+        commands: root.c.path;
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+    }
+    Text {
+        x: parent.width - self.width - 4px;
+        y: max(0px, root.c.max-y * 1px - self.height);
+        text: root.c.max-text;
+        color: Theme.warn;
+        font-size: 10px;
+    }
+    Text {
+        x: parent.width - self.width - 4px;
+        y: min(parent.height - self.height, root.c.min-y * 1px + 1px);
+        text: root.c.min-text;
+        color: Theme.accent;
+        font-size: 10px;
+    }
+}
+
+// Target curve: the input EQ, the same on every input. Pick one (A/B live,
+// stored with Save) or name the current input EQ and save it as a curve.
+component TargetCard inherits Card {
+    title: "TARGET CURVE · input EQ on all inputs";
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Rectangle {
+                width: 220px;
+                height: 56px;
+                CurvePreview {
+                    c: Ui.curve-current;
+                }
+                TouchArea {
+                    enabled: Ui.curve-enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        Ui.curve-picker-open = true;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: Ui.curve-current.label;
+                    color: Theme.text;
+                    font-size: Theme.font;
+                    font-weight: 700;
+                }
+                Text {
+                    text: Ui.curve-status;
+                    color: Theme.dim;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+                Btn {
+                    text: "Choose curve…";
+                    enabled: Ui.curve-enabled;
+                    clicked => {
+                        Ui.curve-picker-open = true;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            name := LineEdit {
+                width: 220px;
+                placeholder-text: "Curve name";
+                text <=> Ui.curve-name;
+                enabled: Ui.curve-enabled;
+            }
+            Btn {
+                text: "Save curve";
+                enabled: Ui.curve-enabled && Ui.curve-name != "";
+                clicked => {
+                    Api.save-curve(Ui.curve-name);
+                }
+            }
+        }
+    }
+}
+
+// The curve list with previews.
+export component CurvePickDialog inherits Backdrop {
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 32px, 520px);
+                height: min(root.height - 48px, 120px + Ui.curve-items.length * 70px);
+                background: Theme.panel2;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "Target curve";
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 700;
+                    }
+                    csv := ScrollView {
+                        VerticalLayout {
+                            width: csv.visible-width;
+                            alignment: start;
+                            spacing: 6px;
+                            for c[i] in Ui.curve-items: Rectangle {
+                                height: 64px;
+                                border-radius: 6px;
+                                background: c.current ? Theme.accent.with-alpha(0.18) : ta.has-hover ? Theme.field : transparent;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 10px;
+                                    CurvePreview {
+                                        c: c;
+                                    }
+                                    Text {
+                                        text: c.label;
+                                        color: Theme.text;
+                                        font-size: Theme.font;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                ta := TouchArea {
+                                    clicked => {
+                                        Ui.curve-picker-open = false;
+                                        Api.pick-curve(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Btn {
+                            text: "Cancel";
+                            clicked => {
+                                Ui.curve-picker-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component OverviewPage inherits Rectangle {
     sv := ScrollView {
         content-width: sv.visible-width;
@@ -377,8 +564,11 @@ export component OverviewPage inherits Rectangle {
                     spacing: 12px;
                     alignment: start;
                     Console { }
-                    RoutingCard {
+                    VerticalLayout {
+                        spacing: 12px;
                         horizontal-stretch: 1;
+                        TargetCard { }
+                        RoutingCard { }
                     }
                 }
                 // All strips in one row when they fit, else wrapped per group.
@@ -396,6 +586,7 @@ export component OverviewPage inherits Rectangle {
                     strips: Ui.outputs;
                     meters: Ui.meters-out;
                 }
+                if !Theme.wide: TargetCard { }
                 if !Theme.wide: RoutingCard { }
             }
         }

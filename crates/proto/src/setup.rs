@@ -73,6 +73,9 @@ pub struct Setup {
     pub model: Option<String>,
     /// Preset slot of the unit this file is bound to (`[meta] slot`).
     pub slot: Option<u8>,
+    /// Named target curve (input EQ) this preset uses (`[meta] target`).
+    /// The input PEQ values stay in the file too: the unit stores them.
+    pub target: Option<String>,
 }
 
 /// Skin id of a model as written in setup files, e.g. "1_10_51".
@@ -327,6 +330,7 @@ impl Setup {
         let mut partial = false;
         let mut model = None;
         let mut slot = None;
+        let mut target = None;
         for (k, v) in &table {
             if k == "meta" {
                 if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
@@ -342,6 +346,11 @@ impl Setup {
                 }
                 if let Some(m) = v.get("model").and_then(|m| m.as_str()) {
                     model = Some(m.to_string());
+                }
+                if let Some(t) = v.get("target").and_then(|t| t.as_str())
+                    && !t.trim().is_empty()
+                {
+                    target = Some(t.to_string());
                 }
                 match v.get("slot").map(|s| s.as_integer()) {
                     None => {}
@@ -366,6 +375,7 @@ impl Setup {
                 partial,
                 model,
                 slot,
+                target,
             })
         } else {
             Err(errors.join("\n"))
@@ -395,6 +405,9 @@ impl Setup {
         ));
         if let Some(n) = self.slot {
             out.push_str(&format!("slot = {n}\n"));
+        }
+        if let Some(t) = &self.target {
+            out.push_str(&format!("target = {t:?}\n"));
         }
         if self.partial {
             out.push_str("mode = \"partial\"\n");
@@ -441,6 +454,7 @@ impl Setup {
             partial: false,
             model: Some(skin_id(model)),
             slot: None,
+            target: None,
         }
     }
 
@@ -464,6 +478,7 @@ impl Setup {
             partial: false,
             model: Some(skin_id(model)),
             slot: None,
+            target: None,
         }
     }
 

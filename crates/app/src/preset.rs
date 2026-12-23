@@ -304,6 +304,7 @@ impl Draft {
             partial: false,
             model: Some(skin_id(model)),
             slot: None,
+            target: None,
         };
         let mut d = Self::from_setup(None, setup, defaults_dir)?;
         d.dirty = true;
@@ -426,6 +427,14 @@ impl Draft {
             self.dirty = true;
         }
         Ok(changed)
+    }
+
+    /// Record the target curve the preset uses (`[meta] target`).
+    pub fn set_target(&mut self, t: Option<String>) {
+        if self.setup.target != t {
+            self.setup.target = t;
+            self.dirty = true;
+        }
     }
 
     /// Replace the content (a merge result); the file changes on save.

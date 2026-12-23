@@ -23,6 +23,7 @@ use slint::{
     Color, ComponentHandle, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::CurveItem;
 use crate::backend::{self, Inbox, SharedInbox, lock};
 use crate::backup;
 use crate::config::{self, AppConfig, UnitConfig};
@@ -271,6 +272,8 @@ pub struct App {
     store_after_live: Option<u8>,
     /// The connect-time preset sync runs (its loads must not restart it).
     connect_syncing: bool,
+    /// Target curves offered in the picker (named, then unnamed).
+    curve_list: Vec<crate::targets::Curve>,
     /// Active solo: the channel and the mutes to restore.
     solo: Option<(u8, Vec<(Key, Value)>)>,
 }
@@ -399,6 +402,7 @@ impl App {
             align_due: false,
             store_after_live: None,
             connect_syncing: false,
+            curve_list: Vec::new(),
             solo: None,
         };
         let app = Rc::new(RefCell::new(app));
@@ -475,6 +479,8 @@ impl App {
         });
         api.on_save_preset_as(|| with_app(|a| a.save_preset_as()));
         api.on_make_startup(|| with_app(|a| a.make_startup()));
+        api.on_pick_curve(|i| with_app(|a| a.pick_curve(i.max(0) as usize)));
+        api.on_save_curve(|n| with_app(|a| a.save_curve(n.to_string())));
         api.on_close_preset(|| with_app(|a| a.close_preset()));
         api.on_send_to_unit(|| with_app(|a| a.send_to_unit()));
         api.on_open_library(|| with_app(|a| a.open_library()));
@@ -2147,6 +2153,35 @@ impl App {
             let want = i64::from(raw > min && raw < max);
             if self.int(&on) != Some(want) {
                 self.write(on, Value::Int(want), true);
+            }
+        }
+        // The input EQ is the target curve: the same on every input.
+        if key.struct_id == StructId::PEQ && key.index < Model::BLC_PEQ_BASE && ch < OUTPUT_BASE {
+            self.mirror_input_band(ch, key.index);
+            self.refresh_curves();
+        }
+    }
+
+    /// Copy input `ch`'s PEQ band `b` onto every other input.
+    fn mirror_input_band(&mut self, ch: u8, b: u8) {
+        let defs = [
+            &model::PEQ_TYPE,
+            &model::PEQ_FREQ,
+            &model::PEQ_Q,
+            &model::PEQ_GAIN,
+            &model::PEQ_ON,
+        ];
+        for other in 0..self.model().inputs {
+            if other == ch {
+                continue;
+            }
+            for d in defs {
+                let (src, dst) = (Self::ck(d, ch, b), Self::ck(d, other, b));
+                if let Some(v) = self.values.get(&src).cloned()
+                    && self.values.get(&dst) != Some(&v)
+                {
+                    self.write(dst, v, false);
+                }
             }
         }
     }
@@ -3832,6 +3867,7 @@ impl App {
     fn refresh_library_files(&mut self) {
         let (dir, src) = self.cfg.preset_dir_source();
         self.library_files = library::scan(&dir);
+        self.refresh_curves();
         let note = match src {
             config::PresetDirSource::Env => format!(
                 "Set by the environment variable {} (e.g. the Nix option programs.dspctl.presetDir); change it there.",
@@ -5765,6 +5801,201 @@ impl App {
         self.dirty = true;
     }
 
+    /// The input EQ in effect (the open preset, else the unit): In 1's bands.
+    fn current_curve_bands(&self) -> crate::targets::Bands {
+        if let Some(d) = &self.draft {
+            return crate::targets::bands_of(&d.setup, "in1");
+        }
+        let vals: std::collections::BTreeMap<Key, Value> =
+            self.values.iter().map(|(k, v)| (*k, v.clone())).collect();
+        let s = dspctl_proto::setup::Setup::from_values(self.model(), &vals, None);
+        crate::targets::bands_of(&s, "in1")
+    }
+
+    /// Rebuild the curve list, the previews and the current curve.
+    fn refresh_curves(&mut self) {
+        use crate::targets;
+        let model = self
+            .draft
+            .as_ref()
+            .map(|d| d.model)
+            .unwrap_or_else(|| self.model());
+        let Some((_, defaults)) = defaults::cached_offline(&defaults::cache_dir(), model) else {
+            self.ui(|u| u.set_curve_enabled(false));
+            return;
+        };
+        let presets: Vec<(String, dspctl_proto::setup::Setup)> = self
+            .library_files
+            .iter()
+            .filter(|f| f.model.is_some_and(|m| std::ptr::eq(m, model)))
+            .filter_map(|f| {
+                let s = f.setup.clone()?;
+                let label = match (s.slot, &s.name) {
+                    (Some(n), Some(name)) => format!("{n} {name}"),
+                    (_, Some(name)) => name.clone(),
+                    _ => f.name.clone(),
+                };
+                Some((label, s))
+            })
+            .collect();
+        self.curve_list = targets::all(&self.cfg.preset_dir(), model, &defaults, &presets);
+        let cur_bands = self.current_curve_bands();
+        let cur = targets::resolved(model, &defaults, &cur_bands);
+        let item = |c: &targets::Curve, label: String, bands: &targets::Bands| {
+            let p = targets::preview(
+                &targets::response(model, &defaults, bands, 120),
+                220.0,
+                56.0,
+            );
+            CurveItem {
+                label: ss(label),
+                path: ss(p.path),
+                zero_y: p.zero_y,
+                max_y: p.max_y,
+                min_y: p.min_y,
+                max_text: ss(format!("{:+.1} dB", p.max_db)),
+                min_text: ss(format!("{:+.1} dB", p.min_db)),
+                current: targets::resolved(model, &defaults, &c.bands) == cur,
+            }
+        };
+        let items: Vec<CurveItem> = self
+            .curve_list
+            .iter()
+            .map(|c| item(c, c.label(), &c.bands))
+            .collect();
+        let target = self.draft.as_ref().and_then(|d| d.setup.target.clone());
+        let matching = self
+            .curve_list
+            .iter()
+            .find(|c| targets::resolved(model, &defaults, &c.bands) == cur);
+        let label = match (&target, matching) {
+            (Some(t), Some(c)) if c.name.as_deref() == Some(t.as_str()) => t.clone(),
+            (Some(t), _) => format!("{t} (modified)"),
+            (None, Some(c)) => c.label(),
+            (None, None) => "Custom (not saved as a curve)".into(),
+        };
+        let here = targets::Curve {
+            name: None,
+            source: String::new(),
+            path: None,
+            bands: cur_bands.clone(),
+        };
+        let mut current = item(&here, label, &cur_bands);
+        current.current = true;
+        let users: Vec<String> = match &target {
+            Some(t) => presets
+                .iter()
+                .filter(|(_, s)| s.target.as_deref() == Some(t.as_str()))
+                .map(|(l, _)| l.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        let status = if users.is_empty() {
+            "Choose a curve to hear it live; Save stores it in this preset. Edit the input EQ and save it under a name to make it a curve.".to_string()
+        } else {
+            format!(
+                "Used by: {}. Saving the curve updates all of them.",
+                users.join(", ")
+            )
+        };
+        let name = target.clone().unwrap_or_default();
+        let enabled = self.draft.is_some();
+        self.ui(|u| {
+            u.set_curve_items(ModelRc::new(VecModel::from(items)));
+            u.set_curve_current(current);
+            u.set_curve_status(ss(&status));
+            if u.get_curve_name().is_empty() {
+                u.set_curve_name(ss(&name));
+            }
+            u.set_curve_enabled(enabled);
+        });
+    }
+
+    /// A/B: put curve `i` on every input, live (stored with Save).
+    fn pick_curve(&mut self, i: usize) {
+        use crate::targets;
+        let Some(c) = self.curve_list.get(i).cloned() else {
+            return;
+        };
+        let Some(d) = self.draft.as_ref() else {
+            self.toast("Open a preset first.", true);
+            return;
+        };
+        let model = d.model;
+        let Some((_, defaults)) = defaults::cached_offline(&defaults::cache_dir(), model) else {
+            return;
+        };
+        let new = targets::apply(&d.setup, model, &c.bands, c.name.as_deref());
+        let view = Draft::new(None, new, model, defaults, None);
+        let mut keys: Vec<(Key, Value)> = view
+            .values()
+            .iter()
+            .filter(|(k, _)| {
+                k.struct_id == StructId::PEQ
+                    && k.index < Model::BLC_PEQ_BASE
+                    && k.channel < OUTPUT_BASE
+            })
+            .filter(|(k, v)| self.values.get(k) != Some(v))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        keys.sort_by_key(|(k, _)| (k.channel, k.index, k.member_id.0));
+        for (k, v) in keys {
+            self.write(k, v, false);
+        }
+        if let Some(d) = self.draft.as_mut() {
+            d.set_target(c.name.clone());
+        }
+        self.ui(|u| u.set_curve_name(ss(c.name.clone().unwrap_or_default())));
+        self.refresh_curves();
+        self.dirty = true;
+    }
+
+    /// Save the input EQ as curve `name`, rewrite every other preset that
+    /// uses it, then Save the open preset (file and slot).
+    fn save_curve(&mut self, name: String) {
+        use crate::targets;
+        let name = name.trim().to_string();
+        let Some(d) = self.draft.as_ref() else { return };
+        if name.is_empty() {
+            return;
+        }
+        let model = d.model;
+        let bands = targets::bands_of(&d.setup, "in1");
+        let dir = self.cfg.preset_dir();
+        if let Err(e) = targets::save(&dir, model, &name, &bands) {
+            self.toast(format!("Cannot save the curve: {e}"), true);
+            return;
+        }
+        let me = d.path.clone();
+        let mut updated = Vec::new();
+        for f in self.library_files.clone() {
+            let Some(s) = f.setup.as_ref() else { continue };
+            if s.target.as_deref() != Some(name.as_str()) || Some(&f.path) == me.as_ref() {
+                continue;
+            }
+            let new = targets::apply(s, model, &bands, Some(&name));
+            if let Ok(mut dr) = Draft::open(&f.path, &defaults::cache_dir()) {
+                dr.replace_setup(new);
+                if dr.save_to(&f.path).is_ok() {
+                    updated.push(s.slot.map(|n| n.to_string()).unwrap_or(f.name.clone()));
+                }
+            }
+        }
+        if let Some(d) = self.draft.as_mut() {
+            d.set_target(Some(name.clone()));
+        }
+        let mut msg = format!("Curve \"{name}\" saved.");
+        if !updated.is_empty() {
+            msg.push_str(&format!(
+                " Also updated preset(s) {} (stored on the amp at the next connect).",
+                updated.join(", ")
+            ));
+        }
+        self.toast(msg, false);
+        self.save_current();
+        self.refresh_library_files();
+    }
+
     /// Merge the file `d` (slot `n`) with what the unit plays now.
     fn merge_with_unit(
         &self,
@@ -6030,6 +6261,8 @@ impl App {
     fn set_slot_draft(&mut self, d: Draft, file_target: bool, pulled: Option<u8>) {
         self.close_sync_dialog();
         self.sync_check = None;
+        let name = d.setup.target.clone().unwrap_or_default();
+        self.ui(|u| u.set_curve_name(ss(&name)));
         self.draft = Some(d);
         self.pulled_slot = pulled;
         if file_target {

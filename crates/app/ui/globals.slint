@@ -84,6 +84,19 @@ export struct MeterV {
     live: string,
 }
 
+// One target curve in the picker: label, a preview path in a 220 x 56 box
+// and the y of 0 dB, the highest and the lowest point.
+export struct CurveItem {
+    label: string,
+    path: string,
+    zero-y: float,
+    max-y: float,
+    min-y: float,
+    max-text: string,
+    min-text: string,
+    current: bool,
+}
+
 export struct MixRow {
     label: string,
     cells: [PV],
@@ -190,6 +203,8 @@ export global Api {
     callback open-preset();
     callback new-preset();
     callback save-preset();
+    callback pick-curve(int);
+    callback save-curve(string);
     callback make-startup();
     callback save-preset-as();
     callback close-preset();
@@ -237,6 +252,13 @@ export global Ui {
     in-out property <bool> preset-drawer: false;
     // Preset section: slot selector, its status line, Save allowed.
     in-out property <PV> slot-pv;
+    // Target curve (input EQ on all inputs).
+    in-out property <[CurveItem]> curve-items;
+    in-out property <CurveItem> curve-current;
+    in-out property <string> curve-status;
+    in-out property <string> curve-name;
+    in-out property <bool> curve-picker-open: false;
+    in-out property <bool> curve-enabled: false;
     in-out property <PV> copy-slot-pv;
     in-out property <string> startup-label: "Make startup preset";
     in-out property <bool> can-startup;

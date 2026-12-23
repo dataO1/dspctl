@@ -9,6 +9,7 @@ pub mod curves;
 pub mod library;
 pub mod params;
 pub mod preset;
+pub mod targets;
 pub mod ui;
 
 use std::time::Duration;
