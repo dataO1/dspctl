@@ -95,6 +95,11 @@ pub struct Draft {
     values: HashMap<Key, Value>,
     paths: HashMap<Key, (String, Param)>,
     dirty: bool,
+    /// Values and name as last opened or saved: the base of [`Draft::changes`].
+    saved: HashMap<Key, Value>,
+    saved_name: Option<String>,
+    /// Never saved (a new preset): [`Draft::changes`] says so instead of a diff.
+    fresh: bool,
 }
 
 impl Draft {
@@ -119,9 +124,56 @@ impl Draft {
             values: HashMap::new(),
             paths,
             dirty: false,
+            saved: HashMap::new(),
+            saved_name: None,
+            fresh: false,
         };
         d.rebuild();
+        d.snapshot();
         d
+    }
+
+    /// Remember the current state as saved.
+    fn snapshot(&mut self) {
+        self.saved = self.values.clone();
+        self.saved_name = self.setup.name.clone();
+    }
+
+    /// Unsaved changes, one line each (`out1.gain: -3.00 dB -> 0.00 dB`),
+    /// at most `max` lines plus an "… and N more" line.
+    pub fn changes(&self, max: usize) -> Vec<String> {
+        if self.fresh {
+            return vec!["New preset, never saved.".into()];
+        }
+        let mut lines = Vec::new();
+        if self.setup.name != self.saved_name {
+            lines.push(format!(
+                "name: {:?} -> {:?}",
+                self.saved_name.clone().unwrap_or_default(),
+                self.setup.name.clone().unwrap_or_default()
+            ));
+        }
+        let mut diff: Vec<(&String, &Param, Option<&Value>, Option<&Value>)> = self
+            .paths
+            .iter()
+            .filter_map(|(k, (path, p))| {
+                let (old, new) = (self.saved.get(k), self.values.get(k));
+                (old != new).then_some((path, p, old, new))
+            })
+            .collect();
+        diff.sort_by(|a, b| a.0.cmp(b.0));
+        let n = diff.len();
+        for (path, p, old, new) in diff.into_iter().take(max) {
+            lines.push(format!(
+                "{path}: {} -> {}",
+                sync::show(p, old),
+                sync::show(p, new)
+            ));
+        }
+        if n > max {
+            lines.push(format!("… and {} more", n - max));
+        }
+        lines
     }
 
     /// Open a file for offline editing: needs the learned defaults of the
@@ -160,6 +212,7 @@ impl Draft {
         };
         let mut d = Self::from_setup(None, setup, defaults_dir)?;
         d.dirty = true;
+        d.fresh = true;
         Ok(d)
     }
 
@@ -210,8 +263,15 @@ impl Draft {
         self.dirty
     }
 
+    /// A new preset that was never saved.
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
     pub fn mark_saved(&mut self) {
         self.dirty = false;
+        self.fresh = false;
+        self.snapshot();
     }
 
     /// Bind the file to a unit slot and preset name (`[meta] slot`, `name`).
@@ -311,7 +371,7 @@ impl Draft {
         }
         std::fs::write(path, self.to_toml())?;
         self.path = Some(path.to_path_buf());
-        self.dirty = false;
+        self.mark_saved();
         Ok(())
     }
 
@@ -328,7 +388,11 @@ impl Draft {
     pub fn title(&self) -> String {
         format!(
             "Preset: {}{}",
-            self.file_name(),
+            if self.path.is_some() {
+                self.file_name()
+            } else {
+                self.preset_name()
+            },
             if self.dirty { " (unsaved)" } else { "" }
         )
     }
@@ -706,7 +770,19 @@ mod tests {
         assert_eq!(d.values().get(&link_key(0)), Some(&Value::Int(1)));
         assert_eq!(d.values().get(&link_key(OUTPUT_BASE)), Some(&Value::Int(0)));
         assert!(!d.is_dirty());
-        assert_eq!(d.title(), "Preset: untitled.toml");
+        assert_eq!(d.title(), "Preset: Tilt", "never saved: the preset name");
+    }
+
+    #[test]
+    fn changes_list_edits_since_the_last_save() {
+        let mut d = draft(&tilt());
+        assert!(d.changes(10).is_empty());
+        d.edit(gain(OUTPUT_BASE), Value::Int(-600)).unwrap();
+        assert_eq!(d.changes(10), vec!["out1.gain: -3.00 dB -> -6.00 dB".to_string()]);
+        let dir = temp_dir("changes");
+        d.save_to(&dir.join("tilt.toml")).unwrap();
+        assert!(d.changes(10).is_empty(), "saving resets the base");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

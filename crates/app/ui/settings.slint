@@ -111,34 +111,6 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             Card {
-                title: "METERS";
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Btn {
-                        text: "Off";
-                        active: Ui.meter-rate == 0;
-                        clicked => {
-                            Api.set-meter-rate(0);
-                        }
-                    }
-                    Btn {
-                        text: "10 Hz";
-                        active: Ui.meter-rate == 10;
-                        clicked => {
-                            Api.set-meter-rate(10);
-                        }
-                    }
-                    Btn {
-                        text: "20 Hz";
-                        active: Ui.meter-rate == 20;
-                        clicked => {
-                            Api.set-meter-rate(20);
-                        }
-                    }
-                }
-            }
-            Card {
                 title: "ABOUT";
                 Text {
                     text: "dspctl: free control software for ALLDSP-based amplifiers (Sinbosen D4-3500 / SBD44 + D4).\nLicense: GPL-3.0-or-later. No warranty.\nNot affiliated with, endorsed by or supported by ALLDSP or Sinbosen. ALLControl is a product of ALLDSP.";

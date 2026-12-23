@@ -2,31 +2,6 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui, Strip, MeterV, MixRow, PV } from "globals.slint";
 import { Btn, Card, Badge, SectionTitle, ToggleSwitch, Combo, TextField, VFader, VMeter } from "widgets.slint";
 
-// ---- preset bar ---------------------------------------------------------------
-
-component PresetBar inherits Card {
-    // Recall only: storing goes through the preset files (menu: Preset), so
-    // the folder and the unit's slots stay the same.
-    title: "UNIT PRESET" + (Ui.preset-changed ? "  ·  modified since recall" : "");
-    HorizontalLayout {
-        spacing: Theme.compact ? 6px : 8px;
-        Combo {
-            pv: Ui.preset-pv;
-            min-w: Theme.compact ? 160px : 240px;
-            max-w: 360px;
-            horizontal-stretch: 1;
-        }
-        Btn {
-            text: "Recall";
-            primary: true;
-            enabled: Ui.connected && !Ui.read-only;
-            clicked => {
-                Api.recall-selected();
-            }
-        }
-    }
-}
-
 // ---- console strips -----------------------------------------------------------
 
 component VStrip inherits Rectangle {
@@ -108,7 +83,20 @@ component VStrip inherits Rectangle {
                 on-color: Theme.danger;
                 glyph: "M";
             }
-            if root.s.ch >= 128: ToggleSwitch {
+            ToggleSwitch {
+                pv: root.s.solo;
+                on-color: Theme.warn;
+                glyph: "S";
+            }
+            if root.s.ch >= 128 && root.w >= 150px: ToggleSwitch {
+                pv: root.s.invert;
+                glyph: "Ø";
+                on-color: Theme.orange;
+            }
+        }
+        if root.s.ch >= 128 && root.w < 150px: HorizontalLayout {
+            alignment: center;
+            ToggleSwitch {
                 pv: root.s.invert;
                 glyph: "Ø";
                 on-color: Theme.orange;
@@ -357,7 +345,6 @@ export component OverviewPage inherits Rectangle {
                         tint: Ui.temp-level == 2 ? Theme.danger : Ui.temp-level == 1 ? Theme.warn : Theme.dim;
                     }
                 }
-                if Ui.connected && !Ui.file-target: PresetBar { }
                 if Ui.sync-text != "": Text {
                     text: Ui.sync-text;
                     color: Theme.warn;

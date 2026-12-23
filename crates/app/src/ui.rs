@@ -48,6 +48,9 @@ const ID_SYNC_SLOT: i32 = -43;
 const ID_OPEN_PRESET: i32 = -44;
 const ID_SAVE_AS: i32 = -45;
 const ID_NEW_MODEL: i32 = -46;
+const ID_SLOT: i32 = -47;
+const ID_NAME_NEW: i32 = -48;
+const ID_SOLO_BASE: i32 = -3000;
 const ID_AMP_GAIN: i32 = -50;
 const ID_LOAD_BASE: i32 = -60;
 /// Range of the amplifier voltage gain setting (dB).
@@ -167,7 +170,6 @@ struct Models {
     ch_hpf: Rc<VecModel<PV>>,
     ch_lpf: Rc<VecModel<PV>>,
     ch_limiter: Rc<VecModel<PV>>,
-    ch_comp: Rc<VecModel<PV>>,
     ch_blc: Rc<VecModel<PVGroup>>,
     blc_inner: Vec<Rc<VecModel<PV>>>,
     bands: Rc<VecModel<BandRow>>,
@@ -248,6 +250,18 @@ pub struct App {
     sync_slot: u8,
     new_models: Vec<&'static Model>,
     quit_ok: bool,
+    /// Slot selector options (preset section).
+    slot_sel_names: Vec<String>,
+    slot_sel_opts: ModelRc<SharedString>,
+    /// Runs once the current save (and its store) succeeded: what the
+    /// unsaved-changes dialog was asked for.
+    queued: Option<Action>,
+    /// Slot to open once the read after its recall is complete.
+    adopt_slot: Option<u8>,
+    /// The open preset was copied from this unit slot (no file yet).
+    pulled_slot: Option<u8>,
+    /// Active solo: the channel and the mutes to restore.
+    solo: Option<(u8, Vec<(Key, Value)>)>,
 }
 
 impl App {
@@ -266,7 +280,6 @@ impl App {
             ch_hpf: vm(),
             ch_lpf: vm(),
             ch_limiter: vm(),
-            ch_comp: vm(),
             ch_blc: vm(),
             blc_inner: (0..SBD44_D4.blc_bands).map(|_| vm()).collect(),
             bands: vm(),
@@ -298,7 +311,6 @@ impl App {
         ui.set_ch_hpf(m.ch_hpf.clone().into());
         ui.set_ch_lpf(m.ch_lpf.clone().into());
         ui.set_ch_limiter(m.ch_limiter.clone().into());
-        ui.set_ch_comp(m.ch_comp.clone().into());
         ui.set_ch_blc(m.ch_blc.clone().into());
         ui.set_bands(m.bands.clone().into());
         ui.set_curve_bands(m.curve_bands.clone().into());
@@ -367,6 +379,12 @@ impl App {
             sync_slot: 1,
             new_models: Vec::new(),
             quit_ok: false,
+            slot_sel_names: Vec::new(),
+            slot_sel_opts: empty_options(),
+            queued: None,
+            adopt_slot: None,
+            pulled_slot: None,
+            solo: None,
         };
         let app = Rc::new(RefCell::new(app));
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -406,7 +424,7 @@ impl App {
             with_app(|a| a.network_ask(ip.to_string(), mask.to_string(), dhcp))
         });
         api.on_set_read_only(|on| with_app(|a| a.set_read_only(on)));
-        api.on_set_meter_rate(|r| with_app(|a| a.set_meter_rate(r)));
+        api.on_confirm_alt(|| with_app(|a| a.confirm_alt()));
         api.on_confirm_ok(|| {
             let act = APP
                 .with(|a| a.borrow().clone())
@@ -434,7 +452,12 @@ impl App {
         api.on_confirm_cancel(|| with_app(|a| a.pending = None));
         api.on_open_preset(|| with_app(|a| a.open_preset()));
         api.on_new_preset(|| with_app(|a| a.new_preset()));
-        api.on_save_preset(|| with_app(|a| a.save_preset()));
+        api.on_save_preset(|| {
+            with_app(|a| {
+                a.queued = None;
+                a.save_current()
+            })
+        });
         api.on_save_preset_as(|| with_app(|a| a.save_preset_as()));
         api.on_close_preset(|| with_app(|a| a.close_preset()));
         api.on_send_to_unit(|| with_app(|a| a.send_to_unit()));
@@ -801,6 +824,7 @@ impl App {
             u.set_confirm_title(ss(title));
             u.set_confirm_text(ss(text));
             u.set_confirm_ok_label(ss(ok));
+            u.set_confirm_alt_label(ss(""));
             u.set_confirm_danger(danger);
             u.set_confirm_open(true);
         });
@@ -993,7 +1017,6 @@ impl App {
         };
         let editing = self.handle.is_some() || self.file_target();
         let ro = self.effective_read_only();
-        let rate = self.meter_rate;
         let connected = self.handle.is_some();
         let sync = if self.syncing || self.conn == ConnectionState::Syncing {
             "Reading settings from the unit…"
@@ -1005,7 +1028,6 @@ impl App {
             u.set_conn_level(level);
             u.set_unit_title(ss(&title));
             u.set_read_only(ro);
-            u.set_meter_rate(rate);
             u.set_connected(connected);
             u.set_editing(editing);
             u.set_sync_text(ss(sync));
@@ -1044,6 +1066,7 @@ impl App {
             mute: self.pv(Self::ck(&model::MUTE, ch, 0), Some("Mute")),
             invert: self.pv(Self::ck(&model::INVERT, ch, 0), Some("Polarity")),
             link,
+            solo: self.solo_pv(ch),
             has_source: !out,
             has_link,
             note: ss(&note),
@@ -1273,6 +1296,7 @@ impl App {
         let source_pv = self.pv(k(&model::INPUT_SELECT, 0), Some("Source"));
         let gain_pv = self.pv(k(&model::GAIN, 0), Some("Gain"));
         let mute_pv = self.pv(k(&model::MUTE, 0), Some("Mute"));
+        let solo_pv = self.solo_pv(ch);
         let invert_pv = self.pv(k(&model::INVERT, 0), Some("Polarity"));
         let delay_pv = self.pv(
             k(&model::DELAY_IN, 0),
@@ -1324,15 +1348,6 @@ impl App {
         } else {
             "+24 dB = off."
         };
-        sync(
-            &self.m.ch_comp,
-            vec![
-                self.pv(k(&model::COMP_GAIN, 0), Some("Make-up gain")),
-                self.pv(k(&model::COMP_RATIO, 0), Some("Ratio")),
-                self.pv(k(&model::COMP_RELEASE, 0), Some("Release")),
-                self.pv(k(&model::COMP_HOLD, 0), Some("Hold")),
-            ],
-        );
         let mut groups = Vec::new();
         for n in 0..model.blc_bands {
             let fi = Model::BLC_PEQ_BASE + n;
@@ -1348,6 +1363,13 @@ impl App {
                 self.pv(k(&model::BLC_RELEASE, ci), Some("Release")),
             ];
             let mut ps = ps;
+            // A full-range band compressor has no band: frequency and Q do nothing.
+            if self.int(&k(&model::BLC_TYPE, fi)) == Some(255) {
+                for p in &mut ps[2..4] {
+                    p.enabled = false;
+                    p.text = ss("—");
+                }
+            }
             if out {
                 let o = (ch - OUTPUT_BASE) as usize;
                 if let Some(r) = self.int(&k(&model::BLC_THRESHOLD, ci))
@@ -1544,6 +1566,7 @@ impl App {
             u.set_ch_source(source_pv);
             u.set_ch_gain(gain_pv);
             u.set_ch_mute(mute_pv);
+            u.set_ch_solo(solo_pv);
             u.set_ch_invert(invert_pv);
             u.set_ch_delay(delay_pv);
             u.set_ch_align(align_pv);
@@ -2163,6 +2186,10 @@ impl App {
     }
 
     fn toggle(&mut self, id: i32) {
+        if id <= ID_SOLO_BASE && id > ID_SOLO_BASE - 256 {
+            self.toggle_solo((ID_SOLO_BASE - id) as u8);
+            return;
+        }
         if id <= ID_PANEL_BASE && id > ID_PANEL_BASE - PANEL_BITS.len() as i32 {
             self.panel_toggle((ID_PANEL_BASE - id) as usize);
             return;
@@ -2202,6 +2229,11 @@ impl App {
         }
         if id == ID_COPY {
             self.copy_channel_ask(idx);
+            return;
+        }
+        if id == ID_SLOT {
+            let max = i32::from(self.slot_sel_names.len().max(1) as u8);
+            self.select_slot((idx + 1).clamp(1, max) as u8);
             return;
         }
         if id == ID_PRESET_SEL {
@@ -2309,6 +2341,10 @@ impl App {
         }
         if id <= ID_STORE_BASE {
             self.store_named((ID_STORE_BASE - id) as u8, s);
+            return;
+        }
+        if id == ID_NAME_NEW {
+            self.save_new_file(s);
             return;
         }
         if id == ID_SAVE_AS {
@@ -2547,6 +2583,10 @@ impl App {
     // ---- channel editor -------------------------------------------------------
 
     fn page_changed(&mut self, p: i32) {
+        if p == 4 {
+            self.ui(|u| u.set_page(0));
+        }
+        self.update_meter_want();
         if p == 3 {
             self.refresh_backups();
             self.refresh_library_files();
@@ -2884,7 +2924,6 @@ impl App {
                 if !file {
                     h.read_all(true);
                 }
-                h.want_meters(self.meter_rate > 0);
                 if h.is_read_only() && !self.read_only {
                     self.toast("The unit did not report its model firmware: connected read-only for safety.", true);
                 } else {
@@ -2901,6 +2940,7 @@ impl App {
                 if page == 0 {
                     self.ui(|u| u.set_page(1));
                 }
+                self.update_meter_want();
                 self.library_on_sync = true;
                 if file {
                     self.start_prepare();
@@ -2917,6 +2957,9 @@ impl App {
     }
 
     fn disconnect(&mut self, user: bool) {
+        self.stop_solo(true);
+        self.solo = None;
+        self.adopt_slot = None;
         // A file associated with the unit stays open: edits go to it again.
         if self.handle.is_some() && self.draft.is_some() && !self.edit_file {
             self.set_file_target(true);
@@ -3574,15 +3617,6 @@ impl App {
             self.reconnect();
         }
     }
-
-    fn set_meter_rate(&mut self, r: i32) {
-        self.meter_rate = r.clamp(0, 20);
-        if let Some(h) = &self.handle {
-            h.want_meters(self.meter_rate > 0);
-        }
-        self.meters_new = true;
-        self.dirty = true;
-    }
 }
 
 // ---- preset files and sync ------------------------------------------------------
@@ -4027,11 +4061,14 @@ impl App {
         };
         let Some(d) = self.draft.as_mut() else { return };
         if let Err(e) = d.save_to(&path) {
+            self.queued = None;
             self.toast(format!("Cannot save {}: {e}", path.display()), true);
             return;
         }
         self.refresh_library_files();
-        self.after_save(&path);
+        if !self.after_save(&path) {
+            self.run_queued();
+        }
         self.dirty = true;
     }
 
@@ -4406,19 +4443,27 @@ impl App {
                         v.derived.len()
                     ));
                 }
-                self.confirm(
-                    if rep.ok() {
-                        "Saved to slot"
-                    } else {
-                        "Save to slot NOT verified"
-                    },
-                    &msg,
-                    "OK",
-                    !rep.ok(),
-                    |_| {},
-                );
+                self.pulled_slot = None;
+                if rep.ok() && self.queued.is_some() {
+                    self.toast(format!("Saved and stored to preset {} (verified).", rep.slot), false);
+                    self.run_queued();
+                } else {
+                    self.queued = None;
+                    self.confirm(
+                        if rep.ok() {
+                            "Saved to slot"
+                        } else {
+                            "Save to slot NOT verified"
+                        },
+                        &msg,
+                        "OK",
+                        !rep.ok(),
+                        |_| {},
+                    );
+                }
             }
             Err(e) => {
+                self.queued = None;
                 self.sync_busy(false);
                 self.ui(|u| u.set_sync_refusal(ss(&e)));
                 self.toast(e, true);
@@ -4538,10 +4583,11 @@ impl App {
     /// Window close: keep the window while a preset file has unsaved
     /// changes, and ask first. Returns true to keep the window open.
     pub fn close_requested(&mut self) -> bool {
+        self.stop_solo(true);
         if self.quit_ok || !self.draft.as_ref().is_some_and(Draft::is_dirty) {
             return false;
         }
-        self.discard_guard("Quit dspctl?", |a| {
+        self.unsaved_guard(|a| {
             a.quit_ok = true;
             let _ = slint::quit_event_loop();
         });
@@ -4685,6 +4731,7 @@ impl App {
             u.set_library_summary(ss(&summary));
             u.set_library_sync_count(n);
         });
+        self.refresh_slot_selector();
     }
 
     fn open_library(&mut self) {
@@ -4709,6 +4756,16 @@ impl App {
         l.touch(&h.announcement().mac, h.model(), ro);
         let _ = l.save(&path);
         self.refresh_library_files();
+        if let Some(n) = self.adopt_slot.take() {
+            self.adopt_recalled(n);
+        } else if self.library_on_sync && self.draft.is_none()
+            && let Some(n) = self.current_slot()
+            && !Self::slot_empty(&self.preset_slot_name(n))
+        {
+            // First contact without an open preset: open the unit's current
+            // slot (no recall: the unit already plays it).
+            self.adopt_recalled(n);
+        }
         if std::mem::take(&mut self.library_on_sync) && self.draft.is_none() {
             let (_, rows) = self.library_rows();
             // Something in the folder needs attention (unit-only slots alone
@@ -4728,15 +4785,16 @@ impl App {
     }
 
     /// After a file save: store it into its slot when a unit is connected.
-    fn after_save(&mut self, path: &std::path::Path) {
-        let Some(d) = self.draft.as_ref() else { return };
+    /// Returns whether a store to the slot was started.
+    fn after_save(&mut self, path: &std::path::Path) -> bool {
+        let Some(d) = self.draft.as_ref() else { return false };
         let fname = d.file_name();
         let Some(slot) = d.setup.slot else {
             self.toast(
                 format!("Saved {}. The file is not bound to a slot ([meta] slot); Sync… → Save to slot binds it.", path.display()),
                 false,
             );
-            return;
+            return false;
         };
         let same_model = self
             .handle
@@ -4749,35 +4807,53 @@ impl App {
                 ),
                 false,
             );
-            return;
+            return false;
+        }
+        if self.pulled_slot == Some(slot) {
+            // Copied from this very slot: storing it back needs no overwrite question.
+            self.push_draft(slot);
+            return true;
         }
         if self.effective_read_only() {
             self.toast(
                 format!("Saved {fname}. The unit is read-only: slot {slot} stays pending."),
                 true,
             );
-            return;
+            return false;
         }
         match self.draft_slot_status() {
-            Some((_, SlotStatus::Factory, _)) => self.toast(
-                format!("Saved {fname}. Slot {slot} is a read-only factory slot: the file is an export only."),
-                true,
-            ),
-            Some((_, SlotStatus::Duplicate, _)) => self.toast(
-                format!("Saved {fname}. Another file also claims slot {slot}: nothing was stored."),
-                true,
-            ),
-            Some((_, SlotStatus::InSync, _)) => {
-                self.toast(format!("Saved {fname}. Slot {slot} already holds it."), false)
+            Some((_, SlotStatus::Factory, _)) => {
+                self.toast(
+                    format!("Saved {fname}. Slot {slot} is a read-only factory slot: the file is an export only."),
+                    true,
+                );
+                false
             }
-            Some((_, SlotStatus::Unknown, Some(name))) => self.confirm(
+            Some((_, SlotStatus::Duplicate, _)) => {
+                self.toast(
+                    format!("Saved {fname}. Another file also claims slot {slot}: nothing was stored."),
+                    true,
+                );
+                false
+            }
+            Some((_, SlotStatus::InSync, _)) => {
+                self.toast(format!("Saved {fname}. Slot {slot} already holds it."), false);
+                false
+            }
+            Some((_, SlotStatus::Unknown, Some(name))) => {
+                self.confirm(
                 &format!("Overwrite preset {slot} \"{name}\"?"),
                 &format!("Slot {slot} holds \"{name}\", which this app cannot match to {fname}. Saving stores the file there (apply, store, recall, verify); the preset now in the slot is replaced."),
                 "Overwrite",
                 true,
                 move |a| a.push_draft(slot),
-            ),
-            _ => self.push_draft(slot),
+                );
+                true
+            }
+            _ => {
+                self.push_draft(slot);
+                true
+            }
         }
     }
 
@@ -5141,6 +5217,451 @@ async fn resolve(s: &str) -> Result<SocketAddr, String> {
         .find(|a| a.is_ipv4())
         .ok_or_else(|| format!("No IPv4 address for \"{s}\""))
 }
+
+// ---- preset slot selector, unsaved-changes guard, solo ------------------------------
+
+impl App {
+    /// The slot the editor shows: the open preset's slot, else the unit's
+    /// current preset.
+    fn current_slot(&self) -> Option<u8> {
+        if let Some(n) = self.draft.as_ref().and_then(|d| d.setup.slot) {
+            return Some(n);
+        }
+        if self.draft.is_some() {
+            return None;
+        }
+        self.unit_vals()
+            .get(&Self::gk(&model::PRESET_NUMBER))
+            .and_then(Value::as_int)
+            .filter(|n| (1..=i64::from(self.model().presets)).contains(n))
+            .map(|n| n as u8)
+    }
+
+    /// The slot selector in the preset section: every slot of the unit,
+    /// named from the folder's file, else from the unit.
+    fn refresh_slot_selector(&mut self) {
+        let (model, rows) = self.library_rows();
+        let presets = model.map(|m| m.presets).unwrap_or(self.model().presets);
+        let opts: Vec<String> = (1..=presets)
+            .map(|n| {
+                let row = rows.iter().find(|r| r.slot == n);
+                let file_name = row
+                    .filter(|r| r.files.len() == 1)
+                    .and_then(|r| self.library_files.get(r.files[0]))
+                    .and_then(|f| {
+                        f.setup
+                            .as_ref()
+                            .map(|s| library::preset_name(s, &f.name))
+                    });
+                let name = file_name
+                    .or_else(|| row.and_then(|r| r.unit_name.clone()))
+                    .unwrap_or_else(|| "—".into());
+                let mark = match row.map(|r| r.status) {
+                    Some(SlotStatus::Factory) => "  · factory",
+                    Some(SlotStatus::Pending) => "  · pending",
+                    Some(SlotStatus::FileOnly) => "  · not on unit",
+                    Some(SlotStatus::Unknown) => "  · unknown",
+                    Some(SlotStatus::Duplicate) => "  · duplicate",
+                    _ => "",
+                };
+                format!("{n}  {name}{mark}")
+            })
+            .collect();
+        if opts != self.slot_sel_names {
+            self.slot_sel_opts =
+                ModelRc::new(VecModel::from(opts.iter().map(ss).collect::<Vec<_>>()));
+            self.slot_sel_names = opts;
+        }
+        let cur = self.current_slot();
+        let draft_name = self.draft.as_ref().map(|d| d.preset_name());
+        let text = match (cur, &draft_name) {
+            (Some(n), Some(name)) => format!("{n}  {name}"),
+            (Some(n), None) => self
+                .slot_sel_names
+                .get(usize::from(n) - 1)
+                .cloned()
+                .unwrap_or_default(),
+            (None, Some(name)) => format!("—  {name} (no slot)"),
+            (None, None) => "Choose a slot".into(),
+        };
+        let pv = PV {
+            id: ID_SLOT,
+            label: ss("Preset slot"),
+            kind: 2,
+            widget: 2,
+            value: cur.map(|n| f32::from(n) - 1.0).unwrap_or(-1.0),
+            text: ss(text),
+            options: self.slot_sel_opts.clone(),
+            enabled: model.is_some() || self.handle.is_some(),
+            known: true,
+            ..Default::default()
+        };
+        let dirty = self.draft.as_ref().is_some_and(Draft::is_dirty);
+        let status = match (cur, rows.iter().find(|r| Some(r.slot) == cur)) {
+            _ if self.draft.as_ref().is_some_and(Draft::is_fresh) => {
+                "new: only on this computer until saved".to_string()
+            }
+            (Some(_), Some(r)) => match r.status {
+                SlotStatus::InSync => "stored on the unit".into(),
+                SlotStatus::Pending => "file changed: Save stores it".into(),
+                SlotStatus::FileOnly => "not on the unit yet: Save stores it".into(),
+                SlotStatus::UnitOnly => "on the unit, no file yet".into(),
+                SlotStatus::Unknown => "unit slot not verified".into(),
+                SlotStatus::Factory => "factory preset (read-only)".into(),
+                SlotStatus::Duplicate => "two files claim this slot".into(),
+            },
+            _ => String::new(),
+        };
+        let fresh = self.draft.as_ref().is_some_and(Draft::is_fresh);
+        let status = if dirty && !fresh {
+            if status.is_empty() {
+                "unsaved changes".to_string()
+            } else {
+                format!("unsaved changes · {status}")
+            }
+        } else {
+            status
+        };
+        let can_save = (self.draft.is_some() || self.live())
+            && !rows
+                .iter()
+                .any(|r| Some(r.slot) == cur && r.status == SlotStatus::Factory);
+        self.ui(|u| {
+            u.set_slot_pv(pv);
+            u.set_slot_status(ss(&status));
+            u.set_can_save(can_save);
+        });
+    }
+
+    /// Run `then` now, or after the unsaved-changes dialog: Save (then
+    /// continue once saved and stored), Discard, or Cancel.
+    fn unsaved_guard(&mut self, then: impl FnOnce(&mut App) + 'static) {
+        self.queued = None;
+        let Some(d) = self.draft.as_ref().filter(|d| d.is_dirty()) else {
+            then(self);
+            return;
+        };
+        let lines = d.changes(14);
+        let name = d.preset_name();
+        let slot = d
+            .setup
+            .slot
+            .map(|n| format!(" (slot {n})"))
+            .unwrap_or_default();
+        let text = format!(
+            "Changes since the last save:\n• {}",
+            lines.join("\n• ")
+        );
+        self.pending = Some(Box::new(then));
+        self.ui(|u| {
+            u.set_confirm_title(ss(format!("Save \"{name}\"{slot}?")));
+            u.set_confirm_text(ss(&text));
+            u.set_confirm_ok_label(ss("Discard"));
+            u.set_confirm_alt_label(ss("Save"));
+            u.set_confirm_danger(true);
+            u.set_confirm_open(true);
+        });
+    }
+
+    /// "Save" in the unsaved-changes dialog: save, then run what was asked.
+    fn confirm_alt(&mut self) {
+        let then = self.pending.take();
+        self.queued = then;
+        self.save_current();
+    }
+
+    /// Run the action queued behind a save (after the save and its store).
+    fn run_queued(&mut self) {
+        if let Some(q) = self.queued.take() {
+            q(self);
+        }
+    }
+
+    /// The slot selector: open slot `n`.
+    fn select_slot(&mut self, n: u8) {
+        if self.current_slot() == Some(n) && self.draft.as_ref().is_some_and(|d| !d.is_dirty()) {
+            return;
+        }
+        self.unsaved_guard(move |a| a.open_slot(n));
+    }
+
+    /// Open slot `n` (unsaved changes already handled). A slot with a preset
+    /// on the connected unit is recalled (the sound changes) and opened once
+    /// it is read back; a slot only in the folder opens the file; an empty
+    /// slot starts a blank preset that stays on this computer until saved.
+    fn open_slot(&mut self, n: u8) {
+        self.stop_solo(false);
+        let (model, rows) = self.library_rows();
+        let row = rows.into_iter().find(|r| r.slot == n);
+        let file = row
+            .as_ref()
+            .filter(|r| r.files.len() == 1)
+            .and_then(|r| self.library_files.get(r.files[0]))
+            .map(|f| f.path.clone());
+        if row.as_ref().is_some_and(|r| r.status == SlotStatus::Duplicate) {
+            self.toast(
+                format!("Two files claim slot {n}; fix one of them in the preset folder."),
+                true,
+            );
+            return;
+        }
+        let unit_has = self.live() && !Self::slot_empty(&self.preset_slot_name(n));
+        if unit_has {
+            let Some(h) = self.handle.clone() else { return };
+            self.close_sync_dialog();
+            self.adopt_slot = Some(n);
+            self.syncing = true;
+            self.toast(format!("Recalling preset {n}…"), false);
+            backend::spawn(async move { h.recall_preset(n).await }, move |r| {
+                with_app(|a| {
+                    if let Err(e) = r {
+                        a.adopt_slot = None;
+                        a.toast(format!("Recall of preset {n} failed: {e}"), true);
+                    } else {
+                        a.reread_preset_names();
+                    }
+                })
+            });
+            return;
+        }
+        if let Some(p) = file {
+            match Draft::open(&p, &defaults::cache_dir()) {
+                Ok(d) => self.set_slot_draft(d, true, None),
+                Err(e) => self.toast(format!("Cannot open {}: {e}", p.display()), true),
+            }
+            return;
+        }
+        if row.as_ref().is_some_and(|r| r.unit_name.is_some()) {
+            self.toast(
+                format!("Preset {n} is only on the unit. Connect to the unit to open it."),
+                true,
+            );
+            return;
+        }
+        let Some(m) = self.handle.as_ref().map(|h| h.model()).or(model) else {
+            self.toast("Connect to a unit once so dspctl knows its model.", true);
+            return;
+        };
+        match Draft::new_from_defaults(m, &defaults::cache_dir()) {
+            Ok(mut d) => {
+                d.set_slot_name(Some(n), Some(format!("Preset {n}")));
+                self.set_slot_draft(d, true, None);
+            }
+            Err(e) => self.confirm("Cannot start a preset", &e.to_string(), "Close", false, |_| {}),
+        }
+    }
+
+    /// The read after a recall of `n` is complete: open the slot's file (or a
+    /// copy of the unit's preset when there is none) and edit the unit live.
+    fn adopt_recalled(&mut self, n: u8) {
+        let (_, rows) = self.library_rows();
+        let row = rows.into_iter().find(|r| r.slot == n);
+        let file = row
+            .as_ref()
+            .filter(|r| r.files.len() == 1)
+            .and_then(|r| self.library_files.get(r.files[0]))
+            .map(|f| f.path.clone());
+        let status = row.as_ref().map(|r| r.status);
+        if let Some(p) = file {
+            match Draft::open(&p, &defaults::cache_dir()) {
+                Ok(d) => {
+                    // The unit holds the file's content: edit it live. Else
+                    // the file stays the target until Save stores it.
+                    let file_target = status != Some(SlotStatus::InSync);
+                    if file_target {
+                        self.toast(
+                            format!(
+                                "Preset {n} recalled, but the unit's copy differs from {}. Edits go to the file; Save stores it to slot {n}.",
+                                d.file_name()
+                            ),
+                            true,
+                        );
+                    }
+                    self.set_slot_draft(d, file_target, None);
+                }
+                Err(e) => self.toast(format!("Cannot open {}: {e}", p.display()), true),
+            }
+            return;
+        }
+        let Some(h) = self.handle.as_ref() else { return };
+        let model = h.model();
+        match Draft::new_from_defaults(model, &defaults::cache_dir()) {
+            Ok(mut d) => {
+                let unit = self.unit_vals().clone();
+                d.pull(&unit);
+                d.set_slot_name(Some(n), Some(self.preset_slot_name(n)));
+                d.mark_saved();
+                self.set_slot_draft(d, false, Some(n));
+            }
+            Err(e) => {
+                // No learned defaults: edit the unit without a file.
+                self.drop_draft();
+                self.toast(
+                    format!("Preset {n} recalled. It cannot be saved as a file yet: {e}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Make `d` the open preset. `file_target`: edits go to the file (else to
+    /// the live unit, mirrored into the file).
+    fn set_slot_draft(&mut self, d: Draft, file_target: bool, pulled: Option<u8>) {
+        self.close_sync_dialog();
+        self.sync_check = None;
+        self.draft = Some(d);
+        self.pulled_slot = pulled;
+        if file_target {
+            self.edit_file = false;
+            self.set_file_target(true);
+        } else {
+            self.set_file_target(false);
+        }
+        self.refresh_library_files();
+        self.dirty = true;
+    }
+
+    /// Save: the file (a new preset asks for its name first), then the slot
+    /// on a connected unit.
+    fn save_current(&mut self) {
+        if self.draft.is_none() {
+            self.queued = None;
+            self.toast(
+                "Nothing to save: choose a slot first.",
+                true,
+            );
+            return;
+        }
+        let Some(d) = self.draft.as_ref() else { return };
+        if d.path.is_some() {
+            self.save_preset();
+            return;
+        }
+        if d.setup.slot.is_none() {
+            self.save_preset_as();
+            return;
+        }
+        if d.is_fresh() {
+            let name = d.preset_name();
+            self.ui(|u| {
+                u.set_entry_id(ID_NAME_NEW);
+                u.set_entry_title(ss("Preset name"));
+                u.set_entry_initial(ss(&name));
+                u.set_entry_hint(ss("Stored on the unit under this name (up to 15 characters)."));
+                u.set_entry_password(false);
+                u.set_entry_open(true);
+            });
+        } else {
+            let name = d.preset_name();
+            self.save_new_file(name);
+        }
+    }
+
+    /// First save of a slot's preset: name it, write `<name>-slotN.toml` into
+    /// the preset folder, store it.
+    fn save_new_file(&mut self, name: String) {
+        let name = preset::clean_name(&name);
+        if name.is_empty() {
+            self.queued = None;
+            self.toast("A preset needs a name.", true);
+            return;
+        }
+        let dir = self.cfg.preset_dir();
+        let Some(d) = self.draft.as_mut() else { return };
+        let Some(slot) = d.setup.slot else { return };
+        d.set_slot_name(Some(slot), Some(name.clone()));
+        let path = library::new_file_path(&dir, slot, &name);
+        self.save_preset_to(path);
+    }
+
+    // ---- solo ---------------------------------------------------------------
+
+    fn solo_pv(&self, ch: u8) -> PV {
+        let on = self.solo.as_ref().is_some_and(|(c, _)| *c == ch || (*c ^ 1 == ch && self.int(&Self::link_key(*c & !1)) == Some(1)));
+        PV {
+            id: ID_SOLO_BASE - i32::from(ch),
+            label: ss("Solo"),
+            kind: 1,
+            widget: 1,
+            value: if on { 1.0 } else { 0.0 },
+            text: ss(if on { "on" } else { "off" }),
+            enabled: self.live() && !self.effective_read_only() && !self.file_target(),
+            known: true,
+            ..Default::default()
+        }
+    }
+
+    /// Channels of `ch`'s kind (inputs or outputs).
+    fn same_kind(&self, ch: u8) -> Vec<u8> {
+        let m = self.model();
+        if ch >= OUTPUT_BASE {
+            (0..m.outputs).map(|i| OUTPUT_BASE + i).collect()
+        } else {
+            (0..m.inputs).collect()
+        }
+    }
+
+    /// Solo: mute every other channel of the same kind (a linked partner
+    /// counts as the channel itself) and unmute the soloed one. The amp has
+    /// no solo; these are mute writes, not mirrored into the preset file, and
+    /// undone when solo ends.
+    fn toggle_solo(&mut self, ch: u8) {
+        let was = self.solo.as_ref().map(|(c, _)| *c);
+        let linked_now = self.int(&Self::link_key(ch & !1)) == Some(1);
+        self.stop_solo(true);
+        // Solo of either channel of a linked pair is the pair's solo.
+        if was.is_some_and(|c| c == ch || (linked_now && c == ch ^ 1)) {
+            self.dirty = true;
+            return;
+        }
+        let Some(h) = self.handle.clone() else { return };
+        if self.effective_read_only() || self.file_target() {
+            return;
+        }
+        let linked = self.int(&Self::link_key(ch & !1)) == Some(1);
+        let mut saved = Vec::new();
+        for c in self.same_kind(ch) {
+            let keep = c == ch || (linked && c == ch ^ 1);
+            let k = Self::ck(&model::MUTE, c, 0);
+            let Some(cur) = self.values.get(&k).cloned() else { continue };
+            let want = Value::Int(i64::from(!keep));
+            if cur != want && h.set(k, want.clone()).is_ok() {
+                saved.push((k, cur));
+                self.values.insert(k, want);
+            }
+        }
+        self.solo = Some((ch, saved));
+        self.dirty = true;
+    }
+
+    /// End solo; `restore`: write the mutes back (false: the unit's state was
+    /// replaced anyway, e.g. by a recall).
+    fn stop_solo(&mut self, restore: bool) {
+        let Some((_, saved)) = self.solo.take() else { return };
+        if !restore {
+            return;
+        }
+        let Some(h) = self.handle.clone() else { return };
+        for (k, v) in saved {
+            if h.set(k, v.clone()).is_ok() {
+                self.values.insert(k, v);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Meters are read only while a page shows them.
+    fn update_meter_want(&mut self) {
+        let page = self.ui(|u| u.get_page()).unwrap_or(0);
+        let want = matches!(page, 1 | 2);
+        self.meter_rate = if want { 20 } else { 0 };
+        if let Some(h) = &self.handle {
+            h.want_meters(want);
+        }
+        self.meters_new = true;
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

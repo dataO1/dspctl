@@ -1,6 +1,7 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui, UnitRow } from "globals.slint";
 import { Btn, Card, Badge, SectionTitle } from "widgets.slint";
+import { DeviceCards } from "device.slint";
 
 export component DevicesPage inherits Rectangle {
     sv1 := ScrollView {
@@ -49,6 +50,34 @@ export component DevicesPage inherits Rectangle {
                     color: Theme.danger;
                     font-size: Theme.font;
                     wrap: word-wrap;
+                }
+            }
+            if Ui.editing: DeviceCards { }
+            if Ui.editing: Card {
+                title: "PRESET SLOTS";
+                Text {
+                    text: Ui.library-summary;
+                    color: Theme.dim;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Btn {
+                        text: "Sync all to unit (" + Ui.library-sync-count + ")";
+                        primary: Ui.library-sync-count > 0;
+                        enabled: Ui.connected && !Ui.read-only && Ui.library-sync-count > 0 && !Ui.library-busy;
+                        clicked => {
+                            Api.library-sync-all();
+                        }
+                    }
+                    Btn {
+                        text: "Slot details…";
+                        clicked => {
+                            Api.open-library();
+                        }
+                    }
                 }
             }
             Card {

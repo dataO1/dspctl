@@ -4,7 +4,6 @@ import { PresetSection, PresetDrawer, LibraryDialog } from "preset_section.slint
 import { DevicesPage } from "devices.slint";
 import { OverviewPage } from "overview.slint";
 import { ChannelPage } from "channel.slint";
-import { DevicePage } from "device.slint";
 import { SettingsPage } from "settings.slint";
 
 export { Theme, Api, Ui }
@@ -49,9 +48,8 @@ component Pages inherits Rectangle {
     if Ui.page == 0: DevicesPage { }
     if Ui.page == 1 && Ui.editing: OverviewPage { }
     if Ui.page == 2 && Ui.editing: ChannelPage { }
-    if Ui.page == 4 && Ui.editing: DevicePage { }
     if Ui.page == 5: SettingsPage { }
-    if Ui.page >= 1 && Ui.page <= 4 && !Ui.editing: Placeholder { }
+    if Ui.page >= 1 && Ui.page <= 2 && !Ui.editing: Placeholder { }
 }
 
 component StatusBar inherits Rectangle {
@@ -144,6 +142,17 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                     horizontal-alignment: center;
                 }
+                PresetSection {
+                    padding-top: 4px;
+                    padding-bottom: 12px;
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+                Rectangle {
+                    height: 8px;
+                }
                 NavButton {
                     text: "Devices";
                     page: 0;
@@ -157,22 +166,8 @@ export component AppWindow inherits Window {
                     page: 2;
                 }
                 NavButton {
-                    text: "Device";
-                    page: 4;
-                }
-                NavButton {
                     text: "Settings";
                     page: 5;
-                }
-                Rectangle {
-                    height: 14px;
-                }
-                Rectangle {
-                    height: 1px;
-                    background: Theme.border;
-                }
-                PresetSection {
-                    padding-top: 10px;
                 }
             }
             Rectangle {
@@ -204,10 +199,6 @@ export component AppWindow inherits Window {
                 NavButton {
                     text: "Channel";
                     page: 2;
-                }
-                NavButton {
-                    text: "Device";
-                    page: 4;
                 }
                 NavButton {
                     text: "Setup";

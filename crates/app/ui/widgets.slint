@@ -752,7 +752,7 @@ export component ConfirmDialog inherits Backdrop {
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: min(root.width - 32px, 460px);
+                width: min(root.width - 32px, 560px);
                 background: Theme.panel2;
                 border-radius: 10px;
                 border-width: 2px;
@@ -767,11 +767,15 @@ export component ConfirmDialog inherits Backdrop {
                         font-weight: 700;
                         wrap: word-wrap;
                     }
-                    Text {
-                        text: Ui.confirm-text;
-                        color: Theme.text;
-                        font-size: Theme.font;
-                        wrap: word-wrap;
+                    ScrollView {
+                        preferred-height: min(420px, ct.preferred-height);
+                        ct := Text {
+                            width: parent.visible-width;
+                            text: Ui.confirm-text;
+                            color: Theme.text;
+                            font-size: Theme.font;
+                            wrap: word-wrap;
+                        }
                     }
                     HorizontalLayout {
                         alignment: end;
@@ -785,11 +789,19 @@ export component ConfirmDialog inherits Backdrop {
                         }
                         Btn {
                             text: Ui.confirm-ok-label;
-                            primary: !Ui.confirm-danger;
+                            primary: !Ui.confirm-danger && Ui.confirm-alt-label == "";
                             danger: Ui.confirm-danger;
                             clicked => {
                                 Ui.confirm-open = false;
                                 Api.confirm-ok();
+                            }
+                        }
+                        if Ui.confirm-alt-label != "": Btn {
+                            text: Ui.confirm-alt-label;
+                            primary: true;
+                            clicked => {
+                                Ui.confirm-open = false;
+                                Api.confirm-alt();
                             }
                         }
                     }

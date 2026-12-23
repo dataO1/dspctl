@@ -1,13 +1,16 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Api, Ui, SlotRowUi } from "globals.slint";
-import { Btn, Backdrop, Badge } from "widgets.slint";
+import { Btn, Backdrop, Badge, Combo } from "widgets.slint";
 
-// The current preset file and its actions. Shown in the left menu on wide
-// windows and in a drawer on phones; independent of any connection.
+// The preset slot selector and Save. Shown in the left menu on wide
+// windows and in a drawer on phones. Choosing a slot opens it: a preset on
+// the connected unit is recalled, an empty slot starts a blank preset that
+// stays on this computer until saved.
 export component PresetSection inherits VerticalLayout {
     in property <bool> roomy: false;
     property <length> bh: root.roomy ? Theme.touch : 30px;
     property <length> fs: root.roomy ? Theme.font : 12px;
+    property <length> w: 164px;
     spacing: 6px;
     Text {
         text: "PRESET";
@@ -16,16 +19,15 @@ export component PresetSection inherits VerticalLayout {
         font-weight: 700;
         letter-spacing: 0.5px;
     }
-    Text {
-        text: Ui.file-open ? Ui.file-name + (Ui.file-dirty ? "  • unsaved" : "") : "No preset loaded";
-        color: Ui.file-open ? Theme.text : Theme.dim;
+    Combo {
+        pv: Ui.slot-pv;
+        min-w: root.roomy ? 200px : root.w;
+        max-w: root.roomy ? 400px : root.w;
         font-size: root.fs;
-        font-weight: Ui.file-open ? 700 : 400;
-        wrap: word-wrap;
     }
-    if Ui.file-open && Ui.file-sub != "": Text {
-        text: Ui.file-sub;
-        color: Theme.dim;
+    if Ui.slot-status != "": Text {
+        text: Ui.slot-status;
+        color: Ui.file-dirty ? Theme.warn : Theme.dim;
         font-size: Theme.small;
         wrap: word-wrap;
     }
@@ -35,99 +37,15 @@ export component PresetSection inherits VerticalLayout {
         font-size: Theme.small;
         wrap: word-wrap;
     }
-    HorizontalLayout {
-        spacing: 4px;
-        Btn {
-            text: "Load";
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.open-preset();
-            }
-        }
-        Btn {
-            text: "New";
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.new-preset();
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 4px;
-        Btn {
-            text: "Save";
-            primary: Ui.file-dirty;
-            enabled: Ui.file-open;
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Api.save-preset();
-            }
-        }
-        Btn {
-            text: "Save as…";
-            enabled: Ui.file-open;
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.save-preset-as();
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 4px;
-        Btn {
-            text: "Close";
-            enabled: Ui.file-open;
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Api.close-preset();
-            }
-        }
-        Btn {
-            text: "Slots…";
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.open-library();
-            }
-        }
-    }
-    if Ui.connected && Ui.file-open: HorizontalLayout {
-        spacing: 4px;
-        Btn {
-            text: "Send to unit";
-            enabled: !Ui.read-only;
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.send-to-unit();
-            }
-        }
-        Btn {
-            text: "Sync…";
-            min-height: root.bh;
-            font-size: root.fs;
-            horizontal-stretch: 1;
-            clicked => {
-                Ui.preset-drawer = false;
-                Api.sync-dialog();
-            }
+    Btn {
+        text: "Save";
+        primary: Ui.file-dirty;
+        enabled: Ui.can-save && !Ui.library-busy;
+        min-height: root.bh;
+        font-size: root.fs;
+        clicked => {
+            Ui.preset-drawer = false;
+            Api.save-preset();
         }
     }
 }

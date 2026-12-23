@@ -1,4 +1,4 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
 import { Theme, Api, Ui, KV, Flag } from "globals.slint";
 import { Btn, Card, Badge, SectionTitle, ParamRow } from "widgets.slint";
 
@@ -27,193 +27,185 @@ component Chips inherits Rectangle {
     }
 }
 
-export component DevicePage inherits Rectangle {
+// The connected unit (or the open preset's unit settings): shown on the
+// Devices page below the connection.
+export component DeviceCards inherits VerticalLayout {
     property <bool> dhcp: Ui.net-dhcp;
-    sv1 := ScrollView {
-        content-width: sv1.visible-width;
-        VerticalLayout {
-            width: min(sv1.visible-width, 1300px);
-            padding: Theme.compact ? 10px : 16px;
-            spacing: 12px;
+    spacing: 12px;
+    alignment: start;
+    Card {
+        title: "IDENTITY";
+        ParamRow {
+            pv: Ui.unit-name-pv;
+        }
+        for kv in Ui.info: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                width: 130px;
+                text: kv.k;
+                color: Theme.dim;
+                font-size: Theme.font;
+            }
+            Text {
+                text: kv.v;
+                color: Theme.text;
+                font-size: Theme.font;
+                wrap: word-wrap;
+            }
+        }
+    }
+    Card {
+        title: "POWER";
+        if Ui.connected && !Ui.file-target: HorizontalLayout {
+            spacing: 8px;
             alignment: start;
-            SectionTitle {
-                text: "Device";
+            Badge {
+                text: Ui.standby ? "STANDBY" : "ACTIVE";
+                tint: Ui.standby ? Theme.warn : Theme.ok;
+                y: (parent.height - self.height) / 2;
             }
-            Card {
-                title: "IDENTITY";
-                ParamRow {
-                    pv: Ui.unit-name-pv;
-                }
-                for kv in Ui.info: HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        width: 130px;
-                        text: kv.k;
-                        color: Theme.dim;
-                        font-size: Theme.font;
-                    }
-                    Text {
-                        text: kv.v;
-                        color: Theme.text;
-                        font-size: Theme.font;
-                        wrap: word-wrap;
-                    }
+            Btn {
+                text: "Standby";
+                enabled: Ui.connected && !Ui.read-only && !Ui.standby;
+                danger: true;
+                clicked => {
+                    Api.standby(true);
                 }
             }
-            Card {
-                title: "POWER";
-                if Ui.connected && !Ui.file-target: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Badge {
-                        text: Ui.standby ? "STANDBY" : "ACTIVE";
-                        tint: Ui.standby ? Theme.warn : Theme.ok;
-                        y: (parent.height - self.height) / 2;
-                    }
-                    Btn {
-                        text: "Standby";
-                        enabled: Ui.connected && !Ui.read-only && !Ui.standby;
-                        danger: true;
-                        clicked => {
-                            Api.standby(true);
-                        }
-                    }
-                    Btn {
-                        text: "Wake";
-                        enabled: Ui.connected && !Ui.read-only;
-                        primary: Ui.standby;
-                        clicked => {
-                            Api.standby(false);
-                        }
-                    }
-                    Btn {
-                        text: "Locate";
-                        enabled: Ui.connected && !Ui.read-only;
-                        clicked => {
-                            Api.locate();
-                        }
-                    }
-                }
-                ParamRow {
-                    pv: Ui.standby-delay-pv;
-                }
-                if Ui.connected && !Ui.file-target: ParamRow {
-                    pv: Ui.startup-pv;
+            Btn {
+                text: "Wake";
+                enabled: Ui.connected && !Ui.read-only;
+                primary: Ui.standby;
+                clicked => {
+                    Api.standby(false);
                 }
             }
-            if Ui.connected && !Ui.file-target: Card {
-                title: "STATUS FLAGS";
-                Chips {
-                    flags: Ui.status-flags;
+            Btn {
+                text: "Locate";
+                enabled: Ui.connected && !Ui.read-only;
+                clicked => {
+                    Api.locate();
                 }
             }
-            if Ui.connected && !Ui.file-target: Card {
-                title: "FRONT PANEL";
-                for p in Ui.panel-toggles: ParamRow {
-                    pv: p;
+        }
+        ParamRow {
+            pv: Ui.standby-delay-pv;
+        }
+        if Ui.connected && !Ui.file-target: ParamRow {
+            pv: Ui.startup-pv;
+        }
+    }
+    if Ui.connected && !Ui.file-target: Card {
+        title: "STATUS FLAGS";
+        Chips {
+            flags: Ui.status-flags;
+        }
+    }
+    if Ui.connected && !Ui.file-target: Card {
+        title: "FRONT PANEL";
+        for p in Ui.panel-toggles: ParamRow {
+            pv: p;
+        }
+    }
+    if Ui.connected && !Ui.file-target: Card {
+        title: "ACCESS";
+        Text {
+            text: "Current user level: " + Ui.user-level;
+            color: Theme.text;
+            font-size: Theme.font;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            pw := LineEdit {
+                placeholder-text: "Password";
+                input-type: password;
+                min-height: Theme.touch;
+                font-size: Theme.font;
+                accepted(t) => {
+                    Api.login(t);
+                    self.text = "";
                 }
             }
-            if Ui.connected && !Ui.file-target: Card {
-                title: "ACCESS";
-                Text {
-                    text: "Current user level: " + Ui.user-level;
-                    color: Theme.text;
-                    font-size: Theme.font;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    pw := LineEdit {
-                        placeholder-text: "Password";
-                        input-type: password;
-                        min-height: Theme.touch;
-                        font-size: Theme.font;
-                        accepted(t) => {
-                            Api.login(t);
-                            self.text = "";
-                        }
-                    }
-                    Btn {
-                        text: "Log in";
-                        primary: true;
-                        enabled: Ui.connected;
-                        clicked => {
-                            Api.login(pw.text);
-                            pw.text = "";
-                        }
-                    }
-                }
-                Text {
-                    text: "Access rights reported by the unit:";
-                    color: Theme.dim;
-                    font-size: Theme.small;
-                }
-                Chips {
-                    flags: Ui.rights;
+            Btn {
+                text: "Log in";
+                primary: true;
+                enabled: Ui.connected;
+                clicked => {
+                    Api.login(pw.text);
+                    pw.text = "";
                 }
             }
-            if Ui.connected && !Ui.file-target: Card {
-                title: "NETWORK";
-                Text {
-                    text: Ui.net-text;
-                    color: Theme.text;
-                    font-size: Theme.font;
-                    wrap: word-wrap;
+        }
+        Text {
+            text: "Access rights reported by the unit:";
+            color: Theme.dim;
+            font-size: Theme.small;
+        }
+        Chips {
+            flags: Ui.rights;
+        }
+    }
+    if Ui.connected && !Ui.file-target: Card {
+        title: "NETWORK";
+        Text {
+            text: Ui.net-text;
+            color: Theme.text;
+            font-size: Theme.font;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Btn {
+                text: "DHCP";
+                active: root.dhcp;
+                clicked => {
+                    root.dhcp = !root.dhcp;
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Btn {
-                        text: "DHCP";
-                        active: root.dhcp;
-                        clicked => {
-                            root.dhcp = !root.dhcp;
-                        }
-                    }
-                    Btn {
-                        text: "Static";
-                        active: !root.dhcp;
-                        clicked => {
-                            root.dhcp = !root.dhcp;
-                        }
-                    }
+            }
+            Btn {
+                text: "Static";
+                active: !root.dhcp;
+                clicked => {
+                    root.dhcp = !root.dhcp;
                 }
-                if !root.dhcp: VerticalLayout {
-                    spacing: 6px;
-                    ip := LineEdit {
-                        placeholder-text: "IP address, e.g. 192.168.1.50";
-                        text: Ui.net-ip;
-                        min-height: Theme.touch;
-                        font-size: Theme.font;
-                        edited(t) => {
-                            Ui.net-ip = t;
-                        }
-                    }
-                    mask := LineEdit {
-                        placeholder-text: "Subnet mask, e.g. 255.255.255.0";
-                        text: Ui.net-mask;
-                        min-height: Theme.touch;
-                        font-size: Theme.font;
-                        edited(t) => {
-                            Ui.net-mask = t;
-                        }
-                    }
+            }
+        }
+        if !root.dhcp: VerticalLayout {
+            spacing: 6px;
+            ip := LineEdit {
+                placeholder-text: "IP address, e.g. 192.168.1.50";
+                text: Ui.net-ip;
+                min-height: Theme.touch;
+                font-size: Theme.font;
+                edited(t) => {
+                    Ui.net-ip = t;
                 }
-                Text {
-                    text: "Applying moves the unit to the new address. This connection will drop; reconnect at the new address afterwards.";
-                    color: Theme.warn;
-                    font-size: Theme.small;
-                    wrap: word-wrap;
+            }
+            mask := LineEdit {
+                placeholder-text: "Subnet mask, e.g. 255.255.255.0";
+                text: Ui.net-mask;
+                min-height: Theme.touch;
+                font-size: Theme.font;
+                edited(t) => {
+                    Ui.net-mask = t;
                 }
-                HorizontalLayout {
-                    alignment: start;
-                    Btn {
-                        text: "Apply network settings…";
-                        enabled: Ui.connected && !Ui.read-only;
-                        clicked => {
-                            Api.apply-network(Ui.net-ip, Ui.net-mask, root.dhcp);
-                        }
-                    }
+            }
+        }
+        Text {
+            text: "Applying moves the unit to the new address. This connection will drop; reconnect at the new address afterwards.";
+            color: Theme.warn;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: "Apply network settings…";
+                enabled: Ui.connected && !Ui.read-only;
+                clicked => {
+                    Api.apply-network(Ui.net-ip, Ui.net-mask, root.dhcp);
                 }
             }
         }

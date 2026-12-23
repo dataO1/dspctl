@@ -66,6 +66,7 @@ export struct Strip {
     mute: PV,
     invert: PV,
     link: PV,
+    solo: PV,
     has-source: bool,
     has-link: bool,
     // Non-empty: this input is unused because its partner sums both jacks.
@@ -176,7 +177,6 @@ export global Api {
     callback apply-network(string, string, bool);
     // Settings.
     callback set-read-only(bool);
-    callback set-meter-rate(int);
     // Dialogs.
     callback recall-selected();
     callback store-dialog();
@@ -209,10 +209,11 @@ export global Api {
     callback default-preset-dir();
     callback confirm-ok();
     callback confirm-cancel();
+    callback confirm-alt();
 }
 
 export global Ui {
-    // Navigation: 0 devices, 1 overview, 2 channel, 4 device, 5 settings.
+    // Navigation: 0 devices (with the unit's settings), 1 overview, 2 channel, 5 settings.
     in-out property <int> page: 0;
     // Number field that accepts mouse-wheel steps (last clicked one).
     in-out property <int> armed-id: -1;
@@ -231,6 +232,10 @@ export global Ui {
     in-out property <string> file-sub: "";
     in-out property <string> file-error: "";
     in-out property <bool> preset-drawer: false;
+    // Preset section: slot selector, its status line, Save allowed.
+    in-out property <PV> slot-pv;
+    in-out property <string> slot-status: "";
+    in-out property <bool> can-save: false;
     in-out property <string> preset-dir: "";
     in-out property <string> preset-dir-note: "";
     in-out property <bool> preset-dir-env: false;
@@ -257,7 +262,6 @@ export global Ui {
     in-out property <int> conn-level: 2;
     in-out property <string> unit-title: "dspctl";
     in-out property <bool> read-only: false;
-    in-out property <int> meter-rate: 20;
 
     // Devices.
     in-out property <[UnitRow]> discovered;
@@ -290,6 +294,7 @@ export global Ui {
     in-out property <PV> ch-source;
     in-out property <PV> ch-gain;
     in-out property <PV> ch-mute;
+    in-out property <PV> ch-solo;
     in-out property <PV> ch-invert;
     in-out property <PV> ch-delay;
     in-out property <PV> ch-align;
@@ -316,7 +321,6 @@ export global Ui {
     in-out property <[PV]> ch-lpf;
     in-out property <[PV]> ch-limiter;
     in-out property <string> limiter-note;
-    in-out property <[PV]> ch-comp;
     in-out property <[PVGroup]> ch-blc;
     in-out property <[BandRow]> bands;
     in-out property <int> sel-band: 0;
@@ -378,6 +382,8 @@ export global Ui {
     in-out property <string> confirm-text;
     in-out property <string> confirm-ok-label: "OK";
     in-out property <bool> confirm-danger: false;
+    // Non-empty: a third button (e.g. "Save" next to "Discard").
+    in-out property <string> confirm-alt-label: "";
 
     // Open the editor for a parameter (tap on its value).
     public function activate(pv: PV) {
