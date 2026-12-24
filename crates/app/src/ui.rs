@@ -274,6 +274,9 @@ pub struct App {
     connect_syncing: bool,
     /// Target curves offered in the picker (named, then unnamed).
     curve_list: Vec<crate::targets::Curve>,
+    /// The open preset as it was before the first curve pick: a picked
+    /// curve is a preview until Save, and leaving the preset reverts it.
+    curve_preview: Option<Draft>,
     /// Active solo: the channel and the mutes to restore.
     solo: Option<(u8, Vec<(Key, Value)>)>,
 }
@@ -403,6 +406,7 @@ impl App {
             store_after_live: None,
             connect_syncing: false,
             curve_list: Vec::new(),
+            curve_preview: None,
             solo: None,
         };
         let app = Rc::new(RefCell::new(app));
@@ -3081,7 +3085,7 @@ impl App {
             move |app| {
                 app.toast(format!("Recalling preset {n}…"), false);
                 app.syncing = true;
-                backend::spawn(async move { h.recall_preset(n).await }, move |r| {
+                backend::spawn(async move { dspctl_client::sync::load_checked(&h, n).await }, move |r| {
                     with_app(|a| match r {
                         Ok(()) => {
                             a.reread_preset_names();
@@ -5489,6 +5493,7 @@ impl App {
     /// continue once saved and stored), Discard, or Cancel.
     fn unsaved_guard(&mut self, then: impl FnOnce(&mut App) + 'static) {
         self.queued = None;
+        self.revert_curve_preview();
         let Some(d) = self.draft.as_ref().filter(|d| d.is_dirty()) else {
             then(self);
             return;
@@ -5564,16 +5569,19 @@ impl App {
             self.adopt_slot = Some(n);
             self.syncing = true;
             self.toast(format!("Recalling preset {n}…"), false);
-            backend::spawn(async move { h.recall_preset(n).await }, move |r| {
-                with_app(|a| {
-                    if let Err(e) = r {
-                        a.adopt_slot = None;
-                        a.toast(format!("Recall of preset {n} failed: {e}"), true);
-                    } else {
-                        a.reread_preset_names();
-                    }
-                })
-            });
+            backend::spawn(
+                async move { dspctl_client::sync::load_checked(&h, n).await },
+                move |r| {
+                    with_app(|a| {
+                        if let Err(e) = r {
+                            a.adopt_slot = None;
+                            a.toast(format!("Recall of preset {n} failed: {e}"), true);
+                        } else {
+                            a.reread_preset_names();
+                        }
+                    })
+                },
+            );
             return;
         }
         if let Some(p) = file {
@@ -5932,6 +5940,9 @@ impl App {
         let Some((_, defaults)) = defaults::cached_offline(&defaults::cache_dir(), model) else {
             return;
         };
+        if self.curve_preview.is_none() {
+            self.curve_preview = Some(d.clone());
+        }
         let new = targets::apply(&d.setup, model, &c.bands, c.name.as_deref());
         let view = Draft::new(None, new, model, defaults, None);
         let mut keys: Vec<(Key, Value)> = view
@@ -5955,6 +5966,51 @@ impl App {
         self.ui(|u| u.set_curve_name(ss(c.name.clone().unwrap_or_default())));
         self.refresh_curves();
         self.dirty = true;
+        self.toast(
+            format!(
+                "Previewing curve \"{}\". Save keeps it; leaving the preset reverts it.",
+                c.name.clone().unwrap_or_else(|| "unnamed".into())
+            ),
+            false,
+        );
+    }
+
+    /// Input PEQ keys a curve sets (inputs only, not the band compressors).
+    fn is_curve_key(k: &Key) -> bool {
+        k.struct_id == StructId::PEQ && k.index < Model::BLC_PEQ_BASE && k.channel < OUTPUT_BASE
+    }
+
+    /// Undo a curve preview: the input EQ and target go back to the open
+    /// preset's own (on the unit too). With no other edit since the first
+    /// pick, the preset is unchanged again.
+    fn revert_curve_preview(&mut self) {
+        let Some(snap) = self.curve_preview.take() else {
+            return;
+        };
+        let mut keys: Vec<(Key, Value)> = snap
+            .values()
+            .iter()
+            .filter(|(k, v)| Self::is_curve_key(k) && self.values.get(k) != Some(v))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        keys.sort_by_key(|(k, _)| (k.channel, k.index, k.member_id.0));
+        for (k, v) in keys {
+            self.write(k, v, false);
+        }
+        if let Some(d) = self.draft.as_mut() {
+            d.set_target(snap.setup.target.clone());
+            let others = |m: &std::collections::HashMap<Key, Value>| {
+                m.iter()
+                    .filter(|(k, _)| !Self::is_curve_key(k))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            if others(d.values()) == others(snap.values()) {
+                *d = snap.clone();
+            }
+        }
+        self.ui(|u| u.set_curve_name(ss(snap.setup.target.clone().unwrap_or_default())));
+        self.refresh_curves();
     }
 
     /// Save the input EQ as curve `name`, rewrite every other preset that
@@ -6301,6 +6357,7 @@ impl App {
     /// Make `d` the open preset. `file_target`: edits go to the file (else to
     /// the live unit, mirrored into the file).
     fn set_slot_draft(&mut self, d: Draft, file_target: bool, pulled: Option<u8>) {
+        self.curve_preview = None;
         self.close_sync_dialog();
         self.sync_check = None;
         let name = d.setup.target.clone().unwrap_or_default();
@@ -6320,6 +6377,8 @@ impl App {
     /// Save: the file (a new preset asks for its name first), then the slot
     /// on a connected unit.
     fn save_current(&mut self) {
+        // Save keeps a previewed curve.
+        self.curve_preview = None;
         if self.draft.is_none() {
             self.queued = None;
             self.toast("Nothing to save: choose a slot first.", true);

@@ -1399,6 +1399,14 @@ impl Session {
         for mut w in in_flight {
             w.in_flight = false;
             let superseded = self.writes.iter().position(|q| q.key == w.key);
+            if matches!(w.key.struct_id, StructId::PRESET_GLOBAL) || w.once {
+                tracing::debug!(
+                    "SET {} = {} -> echo {:?}",
+                    w.key,
+                    w.value,
+                    echoes.get(&w.key)
+                );
+            }
             match echoes.get(&w.key) {
                 Some(echo) => {
                     if !is_private(&w.key) && superseded.is_none() {

@@ -892,11 +892,9 @@ pub async fn store_live(
     sync::apply(&h, &plan.writes)
         .await
         .map_err(|e| format!("Writing preset {slot} failed: {e}"))?;
-    h.store_preset(slot, Some(&name))
+    sync::store_checked(&h, slot, Some(&name))
         .await
-        .map_err(|e| format!("Storing preset {slot} failed: {e}"))?;
-    tokio::time::sleep(sync::STORE_SETTLE).await;
-    Ok(())
+        .map_err(|e| format!("Storing preset {slot} failed: {e}"))
 }
 
 /// Whether the unit's current state holds everything a slot keeps of

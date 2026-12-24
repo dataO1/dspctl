@@ -659,7 +659,9 @@ pub async fn sync_slots(
         let mut conflicts = Vec::new();
         if j.on_unit {
             let loaded = async {
-                h.recall_preset(j.slot).await.map_err(|e| e.to_string())?;
+                sync::load_checked(&h, j.slot)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 sync::full_read(&h, false).await.map_err(|e| e.to_string())
             }
             .await;
@@ -712,7 +714,7 @@ pub async fn sync_slots(
         });
     }
     if let Some(n) = return_to {
-        let _ = h.recall_preset(n).await;
+        let _ = sync::load_checked(&h, n).await;
     }
     // The caller opens the active slot from this state.
     let _ = sync::full_read(&h, false).await;
@@ -808,7 +810,7 @@ async fn restore_slot(h: &UnitHandle, prev: Option<u8>) {
             .state()
             .text(&slot_name_key(p))
             .is_some_and(|n| !is_empty_name(n));
-        if named && h.recall_preset(p).await.is_ok() {
+        if named && sync::load_checked(h, p).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let _ = sync::full_read(h, false).await;
         }
@@ -820,7 +822,7 @@ async fn load_slot(h: &UnitHandle, slot: u8) -> Result<(), String> {
     if h.is_read_only() {
         return Err("The unit is connected read-only.".into());
     }
-    h.recall_preset(slot)
+    sync::load_checked(h, slot)
         .await
         .map_err(|e| format!("Recalling preset {slot} failed: {e}"))?;
     tokio::time::sleep(Duration::from_secs(1)).await;

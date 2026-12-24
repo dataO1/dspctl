@@ -217,6 +217,7 @@ pub async fn apply(h: &UnitHandle, writes: &[Write]) -> Result<ApplyReport> {
         .iter()
         .filter(|w| st.get(&w.param.key) != Some(&w.value))
         .collect();
+    tracing::debug!("apply: {} of {} values differ", todo.len(), writes.len());
     let mut rx = h.subscribe();
     let (links, rest): (Vec<&Write>, Vec<&Write>) =
         todo.iter().partition(|w| w.path.ends_with(".link"));
@@ -355,12 +356,8 @@ pub async fn apply_store_verify_with(
     name: Option<&str>,
 ) -> Result<StoreReport> {
     let apply = apply(h, writes).await?;
-    h.store_preset(slot, name).await?;
-    // The unit echoes the store command before the flash write is done; a
-    // recall right away loads the slot's old content.
-    tokio::time::sleep(STORE_SETTLE).await;
-    read_keys(h, &[slot_name_key(slot)]).await?;
-    h.recall_preset(slot).await?;
+    store_checked(h, slot, name).await?;
+    load_checked(h, slot).await?;
     tokio::time::sleep(RECALL_SETTLE).await;
     let verify = verify(h, stored, true).await?;
     Ok(StoreReport {
@@ -368,6 +365,61 @@ pub async fn apply_store_verify_with(
         apply,
         verify,
     })
+}
+
+/// Written to the current preset name before a load. A real load replaces
+/// it with the slot's name, so a load the unit echoed but did not do shows.
+const LOAD_MARK: &str = "dspctl loading";
+/// Load attempts in [`load_checked`] before giving up.
+const LOAD_ATTEMPTS: u32 = 3;
+
+/// Store into `slot` and wait for the flash write; with a `name`, check that
+/// the slot now carries it. A real SBD44 echoed store and load commands it
+/// did not carry out (2026-12-24: slot 7 kept its old content and name while
+/// every command was echoed), so the echo alone proves nothing.
+pub async fn store_checked(h: &UnitHandle, slot: u8, name: Option<&str>) -> Result<()> {
+    h.store_preset(slot, name).await?;
+    // The unit echoes the store command before the flash write is done; a
+    // recall right away loads the slot's old content.
+    tokio::time::sleep(STORE_SETTLE).await;
+    read_keys(h, &[slot_name_key(slot)]).await?;
+    if let Some(want) = name {
+        let got = h
+            .state()
+            .text(&slot_name_key(slot))
+            .map(|s| s.trim().to_string());
+        if got.as_deref() != Some(want.trim()) {
+            return Err(Error::Refused(format!(
+                "the unit did not store preset {slot} (its name is still {:?})",
+                got.unwrap_or_default()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Load preset `n` and confirm the unit really loaded it: the current preset
+/// name is set to [`LOAD_MARK`] first and must change to the slot's name.
+/// Retries with a longer wait; reads taken after an unconfirmed load would
+/// show the previous preset's values.
+pub async fn load_checked(h: &UnitHandle, n: u8) -> Result<()> {
+    use crate::session::PRESET_NAME;
+    for attempt in 0..LOAD_ATTEMPTS {
+        h.set_confirmed(PRESET_NAME, Value::Str(LOAD_MARK.into()))
+            .await?;
+        h.recall_preset(n).await?;
+        tokio::time::sleep(RECALL_SETTLE * attempt).await;
+        read_keys(h, &[PRESET_NAME]).await?;
+        let now = h.state().text(&PRESET_NAME).map(|s| s.trim().to_string());
+        if now.as_deref() != Some(LOAD_MARK) {
+            return Ok(());
+        }
+        tracing::warn!(
+            "preset {n}: load echoed but not done (attempt {})",
+            attempt + 1
+        );
+    }
+    Err(Error::Refused(format!("the unit did not load preset {n}")))
 }
 
 /// Key of a preset slot's name `(9,16,slot,0)`.
