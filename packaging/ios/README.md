@@ -14,18 +14,25 @@ separate Apple ID just for signing is a good idea.
 From Linux, over USB (usbmuxd running, phone unlocked and trusting the computer):
 
 ```sh
-packaging/ios/install.sh            # downloads the newest IPA, signs with your Apple ID, installs
+install-ios                 # in the dev shell, or: nix run .#install-ios
+install-ios path/to.ipa     # a specific IPA
 ```
 
-The first run asks for the Apple ID (stored by `plumesign` afterwards). Run the
-same command again to renew the signature before it runs out, e.g. the day
+It downloads the newest IPA, signs it with your Apple ID and installs it. The iOS
+CI job runs only on request, so if the pushed `main` has newer app code than the
+newest IPA, `install-ios` offers to build it on CI first (about 15 to 30 min).
+Unpushed commits are never included. It needs `gh` logged in and
+`isideload-install` on the PATH.
+
+Every run asks for the Apple ID, its password and a 2FA code. Run the same command again to renew the signature before it runs out, e.g. the day
 before you need the app; settings in the app are kept. After 7 days without a
 renewal iOS refuses to open the app until it is re-signed.
 
 Tools (all free and open source):
 
-- [Impactor](https://github.com/khcrysalis/impactor) and its CLI `plumesign`:
-  sign an IPA with a free Apple ID and install it over USB.
+- `isideload-install`: a small CLI around
+  [isideload](https://github.com/nab138/isideload), iloader's library. Signs an IPA
+  with a free Apple ID and installs it over USB.
 - [iloader](https://github.com/nab138/iloader): installs
   [SideStore](https://github.com/SideStore/SideStore), optional (below).
 

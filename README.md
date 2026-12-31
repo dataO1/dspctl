@@ -73,9 +73,12 @@ nix develop .#android -c scripts/build-apk.sh
 
 ### iOS
 
-CI builds an unsigned `dspctl-unsigned.ipa` on every push (Actions artifact
-`dspctl-ios-unsigned`). It installs without a Mac and without a paid developer
-account; see [`packaging/ios/README.md`](packaging/ios/README.md).
+```sh
+install-ios      # in the dev shell, or: nix run .#install-ios
+```
+
+Installs the latest build of `main` on an iPhone connected over USB, without a Mac
+and without a paid developer account. CI builds the unsigned IPA on request; see [`packaging/ios/README.md`](packaging/ios/README.md).
 
 ## First contact with an amplifier
 

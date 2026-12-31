@@ -184,11 +184,19 @@
           ];
           text = builtins.readFile ./scripts/vendor-extract.sh;
         };
+
+        # Installs the latest build on a USB-connected iPhone. isideload-install
+        # comes from the user's PATH (dotfiles).
+        install-ios = pkgs.writeShellApplication {
+          name = "install-ios";
+          runtimeInputs = with pkgs; [ gh coreutils ];
+          text = builtins.readFile ./packaging/ios/install.sh;
+        };
       in
       {
         packages = {
           default = dspctl;
-          inherit dspctl dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract;
+          inherit dspctl dspctl-cli dspctl-sim dspctl-app allcontrol-wine vendor-extract install-ios;
         } // lib.optionalAttrs (system == "x86_64-linux") {
           android-emulator = androidEmulator;
         };
@@ -199,6 +207,7 @@
           sim = flake-utils.lib.mkApp { drv = dspctl-sim; exePath = "/bin/dspctl-sim"; };
           allcontrol-wine = flake-utils.lib.mkApp { drv = allcontrol-wine; };
           vendor-extract = flake-utils.lib.mkApp { drv = vendor-extract; };
+          install-ios = flake-utils.lib.mkApp { drv = install-ios; };
         };
 
         checks = {
@@ -226,6 +235,7 @@
             imagemagick
             allcontrol-wine
             vendor-extract
+            install-ios
           ];
           LD_LIBRARY_PATH = lib.makeLibraryPath guiRuntimeLibs;
           shellHook = ''
@@ -238,6 +248,9 @@
             CLI                cargo run -p dspctl -- -u 127.0.0.1 info
             CLI guide          cargo run -q -p dspctl -- guide        (setup files: guide setup)
             Android APK        nix develop .#android -c scripts/build-apk.sh
+            iPhone install     install-ios [ipa]            (phone on USB, unlocked; signs with your Apple ID)
+                               Installs the newest CI build of pushed main, offers to build first if it is outdated.
+                               Rerun within 7 days to renew the signature. Details: packaging/ios/README.md
             Vendor diff test   unshare -rn bash scripts/allcontrol-vs-sim.sh <allcontrol-dir> target/debug/dspctl-sim <out>
 
             Docs: README.md  docs/cli-guide.md  docs/setup-files.md  docs/protocol.md  docs/device-model.md
